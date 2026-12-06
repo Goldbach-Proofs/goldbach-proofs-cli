@@ -1,0 +1,425 @@
+"""Minimal local submitter for Goldbach multi-file proof archives (.tar.gz / .zip) and folders.
+
+Supports:
+  1. Legacy Desk folder submission (default): prepare-task -> submit-direct -> GBDL v2 PUT
+     (credits the main website leaderboard + merges into main).
+  2. v3 Control-Plane one-step submission (--v3-token): POST /api/v1/submissions with tar.gz/GBDL.
+  3. Local preflight + live task check (--dry-run) and status polling (--status).
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import re
+import secrets
+import struct
+import sys
+import tarfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from .config import SITE, authenticated_login, infer_problem_for_gap
+from .http_auth import NoRedirect, desk, ensure_contributor_pass
+
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_BUNDLE_BYTES = 8 * 1024 * 1024
+MAX_BUNDLE_FILES = 64
+
+ENTRY_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*\.lean$")
+BUNDLE_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*(?:/[A-Z][A-Za-z0-9]*)*\.lean$")
+IMPORT_LINE_RE = re.compile(r"^import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*$")
+AFTER_IMPORT_RE = re.compile(r"(^|[^A-Za-z0-9_])import([^A-Za-z0-9_]|$)")
+THM_DECL_RE = re.compile(r"^\s*(@\[(local )?simp\] )?((private|protected) )?theorem ")
+LIMIT_OPT_RE = re.compile(
+    r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])"
+)
+SIMP_ATTR_RE = re.compile(r"@\[(local )?simp\]")
+INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+_B, _A = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
+FORBIDDEN_RE = re.compile("".join([
+    r'"|[«»]|simproc|builtin_|native|bv_decide|ofReduce|reduceNat|reduceBool',
+    "|" + _B + r"(Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)" + _A,
+    r"|_root_" + _A + r"|RealWorld|BaseIO|include_str|notation|[A-Za-z0-9_]%|polyrith|initialize|run_cmd|run_tac|run_elab|run_meta|by_elab",
+    "|" + _B + r"elab|" + _B + r"macro|" + _B + "syntax" + _A + "|" + _B + "attribute" + _A,
+    "|" + _B + "axiom" + _A + "|" + _B + "opaque" + _A + r"|unsafe|" + _B + "partial" + _A + r"|sorry|" + _B + "admit" + _A,
+    r"|#[a-z_][a-z_]{2,}|implemented_by|extern",
+    r"|`\([a-z]+\||\$\(|%\[|@\[|register_|declare_|lcProof|lcUnreachable|" + _B + "infix|" + _B + "prefix" + _A + "|" + _B + "postfix" + _A,
+    r"|set_option|binder_predicate|unif_hint|^\s*add_\w+|unseal|compile_inductive|irreducible_def",
+]))
+
+
+def _http_json(
+    method: str,
+    url: str,
+    *,
+    body: Any = None,
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+) -> tuple[int, Any]:
+    hdrs = {"Accept": "application/json", **(headers or {})}
+    data = None
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raw = err.read(8192).decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(raw)
+        except ValueError:
+            detail = raw
+        raise SystemExit(f"HTTP {err.code} from {method} {url}: {detail}") from None
+
+
+def read_proof_source(path: Path) -> dict[str, bytes]:
+    """Read a .tar.gz / .tgz / .zip archive or a directory into sorted {relpath: bytes}."""
+    if not path.exists():
+        raise SystemExit(f"Source path does not exist: {path}")
+    files: dict[str, bytes] = {}
+    if path.is_dir():
+        for item in sorted(path.rglob("*.lean")):
+            if item.is_file():
+                rel = item.relative_to(path).as_posix()
+                files[rel] = item.read_bytes()
+        if not files:
+            raise SystemExit(f"No .lean files found under directory: {path}")
+        return dict(sorted(files.items()))
+
+    name = path.name.lower()
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                rel = info.filename.replace("\\", "/").lstrip("./")
+                files[rel] = zf.read(info.filename)
+    elif name.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(path, "r:gz") as tf:
+            for m in tf:
+                if m.isdir():
+                    continue
+                if not m.isfile() or m.issym() or m.islnk():
+                    raise SystemExit(f"Unsupported non-regular tar entry: {m.name!r}")
+                rel = m.name.replace("\\", "/")
+                while rel.startswith("./"):
+                    rel = rel[2:]
+                f = tf.extractfile(m)
+                assert f is not None
+                files[rel] = f.read()
+    else:
+        raise SystemExit("Source must be a directory or .tar.gz / .tgz / .zip archive")
+    return dict(sorted(files.items()))
+
+
+def detect_entry(files: dict[str, bytes], explicit_entry: str | None = None) -> str:
+    """Detect or validate the entry .lean file inside the proof bundle."""
+    if explicit_entry:
+        if explicit_entry not in files:
+            raise SystemExit(f"Explicit entry file not found in archive: {explicit_entry}")
+        return explicit_entry
+    candidates = [p for p in files if ENTRY_PATH_RE.fullmatch(p)]
+    if len(candidates) != 1:
+        raise SystemExit(f"Could not uniquely infer entry file (candidates={candidates}); pass --entry-file")
+    return candidates[0]
+
+
+def infer_gap_id(module: str, problem: str) -> str | None:
+    """Infer content-addressed cut gap ID from Conjectures.Cuts.Task<24hex>."""
+    m = re.fullmatch(r"Conjectures\.Cuts\.Task([0-9a-f]{24})", module)
+    if m:
+        return f"L-{problem}-cut-{m.group(1)}"
+    return None
+
+
+def validate_bundle(
+    files: dict[str, bytes],
+    entry: str,
+    expected_statement: str | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Validate bundle structure, static Lean guards, statement match, and import DAG."""
+    errors: list[str] = []
+    if not 1 <= len(files) <= MAX_BUNDLE_FILES:
+        errors.append(f"file count {len(files)} outside 1..{MAX_BUNDLE_FILES}")
+    prefix = entry[:-5] + "/"
+    total = 0
+    manifest: list[dict[str, Any]] = []
+    mod_of = lambda p: p.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+    entry_mod = mod_of(entry)
+    sub_mods = {mod_of(p): p for p in files}
+    imports_map: dict[str, list[str]] = {}
+
+    for rel in sorted(files):
+        raw = files[rel]
+        if not BUNDLE_PATH_RE.fullmatch(rel) or (rel != entry and not rel.startswith(prefix)):
+            errors.append(f"disallowed path: {rel}")
+        if not 1 <= len(raw) <= MAX_FILE_BYTES:
+            errors.append(f"invalid size for {rel}: {len(raw)} bytes")
+        total += len(raw)
+        sha = hashlib.sha256(raw).hexdigest()
+        manifest.append({"bytes": len(raw), "path": rel, "sha256": sha})
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(f"{rel}: invalid UTF-8 ({exc})")
+            continue
+        if "\x00" in text:
+            errors.append(f"{rel}: contains NUL byte")
+        if CONTROL_RE.search(text.replace("\r\n", "").replace("\n", "")):
+            errors.append(f"{rel}: contains control char")
+        if INVISIBLE_RE.search(text):
+            errors.append(f"{rel}: contains invisible/bidi char")
+
+        lines = [ln.rstrip("\r") for ln in text.split("\n")]
+        imps: list[str] = []
+        idx = 0
+        while idx < len(lines):
+            ln = lines[idx]
+            if ln.strip() == "":
+                idx += 1
+                continue
+            mt = IMPORT_LINE_RE.match(ln)
+            if not mt:
+                break
+            imps.append(mt.group(1))
+            idx += 1
+        imports_map[mod_of(rel)] = imps
+
+        for k in range(idx, len(lines)):
+            if AFTER_IMPORT_RE.search(lines[k]):
+                errors.append(f"{rel}:{k + 1}: word 'import' after import header")
+
+        theorems = 0
+        for k, ln in enumerate(lines, 1):
+            cleaned = SIMP_ATTR_RE.sub("", LIMIT_OPT_RE.sub("", ln))
+            bad = FORBIDDEN_RE.search(cleaned)
+            if bad:
+                errors.append(f"{rel}:{k}: forbidden token {bad.group(0)!r}")
+            if rel == entry:
+                dm = THM_DECL_RE.match(ln)
+                if dm:
+                    nm = re.match(r"^[A-Za-z][A-Za-z0-9_.]*", ln[dm.end():])
+                    if nm and (nm.group(0) == entry_mod or entry_mod.endswith("." + nm.group(0))):
+                        theorems += 1
+        if rel == entry:
+            if theorems == 0:
+                errors.append(f"{rel}: missing theorem {entry_mod}")
+            if expected_statement and expected_statement not in text:
+                errors.append(f"{rel}: frozen statement text not found verbatim in entry file")
+
+    if len(manifest) > 1 and manifest[0]["path"] != entry:
+        errors.append(f"entry file {entry} must sort first (got {manifest[0]['path']})")
+    if total > MAX_BUNDLE_BYTES:
+        errors.append(f"total uncompressed size {total} exceeds {MAX_BUNDLE_BYTES}")
+
+    visiting: set[str] = set()
+    done: set[str] = set()
+
+    def visit(m: str) -> None:
+        if m in visiting:
+            errors.append(f"import cycle involving {m}")
+            return
+        if m in done:
+            return
+        visiting.add(m)
+        for dep in imports_map.get(m, ()):
+            if dep in sub_mods:
+                visit(dep)
+        visiting.remove(m)
+        done.add(m)
+
+    visit(entry_mod)
+    unreachable = sorted(set(sub_mods) - done)
+    if unreachable:
+        errors.append(f"unreachable helper modules: {unreachable}")
+
+    if errors:
+        raise SystemExit("PREFLIGHT FAILED:\n  - " + "\n  - ".join(errors[:25]))
+
+    canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    source_sha256 = hashlib.sha256(canonical).hexdigest() if len(manifest) > 1 else manifest[0]["sha256"]
+    return manifest, source_sha256
+
+
+def pack_gbdl_v2(manifest: list[dict[str, Any]], files: dict[str, bytes]) -> bytes:
+    """Pack single-file (GBDL v1) or multi-file (GBDL v2) proof bundle as gzip bytes."""
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=6, mtime=0) as gz:
+        if len(manifest) > 1:
+            gz.write(b"GBDL\x02" + struct.pack("<I", len(manifest)))
+            for item in manifest:
+                p = item["path"].encode("ascii")
+                gz.write(struct.pack("<I", len(p)) + p)
+                gz.write(bytes.fromhex(item["sha256"]) + struct.pack("<I", item["bytes"]))
+                gz.write(files[item["path"]])
+        else:
+            raw = files[manifest[0]["path"]]
+            gz.write(b"GBDL\x01" + struct.pack("<I", len(raw)) + raw + struct.pack("<I", 0))
+    return buf.getvalue()
+
+
+def _resolve_handle(explicit: str | None) -> str:
+    if explicit:
+        return explicit.strip()
+    try:
+        return authenticated_login()
+    except SystemExit:
+        raise SystemExit("Pass --handle <github_login> or sign in with `gh auth login`.") from None
+
+
+def _state_file_for(source_path: Path, gap_id: str) -> Path:
+    base_dir = source_path if source_path.is_dir() else source_path.parent
+    return base_dir / f".submit-state-{gap_id}.json"
+
+
+def submit_gap_archive(args: Any) -> int:
+    """Execute the `submit-gap` subcommand for archive/directory proof submission."""
+    source: Path = args.archive
+    files = read_proof_source(source)
+    entry = detect_entry(files, args.entry_file)
+    module = entry.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+    gap_id = args.gap or infer_gap_id(module, args.problem)
+    if not gap_id:
+        raise SystemExit(f"Could not infer gap ID from {module}; pass --gap <ID>")
+
+    problem = infer_problem_for_gap(gap_id, args.problem)
+    prefix = "" if problem == "goldbach" else f"/problems/{problem}"
+    state_file = _state_file_for(source, gap_id)
+
+    if args.status:
+        if not state_file.is_file():
+            raise SystemExit(f"No saved submission state at {state_file}")
+        st = json.loads(state_file.read_text(encoding="utf-8"))
+        info = desk("status", {}, token=st["token"], problem=problem)
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0
+
+    live_gap = None
+    try:
+        _, td = _http_json("GET", f"{SITE}{prefix}/api/desk/task?{urllib.parse.urlencode({'module': module})}")
+        live_gap = td.get("gap")
+    except SystemExit as exc:
+        print(f"Warning: could not fetch /api/desk/task ({exc})", file=sys.stderr)
+
+    manifest, source_sha256 = validate_bundle(files, entry, expected_statement=live_gap["statement"] if live_gap else None)
+    gbdl_bytes = pack_gbdl_v2(manifest, files)
+    summary = {
+        "archive": str(source),
+        "gap": gap_id,
+        "module": module,
+        "entry_file": entry,
+        "file_count": len(manifest),
+        "uncompressed_bytes": sum(x["bytes"] for x in manifest),
+        "gbdl_v2_gzip_bytes": len(gbdl_bytes),
+        "source_sha256": source_sha256,
+        "live_claims_closed": live_gap.get("claims_closed") if live_gap else None,
+        "statement_matched": bool(live_gap),
+    }
+
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "preflight": "PASS", **summary}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.v3_token:
+        qs = urllib.parse.urlencode({
+            "task_id": gap_id,
+            "kind": "prove",
+            "model": args.model,
+            "harness": args.harness,
+            "harness_version": args.harness_version,
+        })
+        url = f"{SITE}/api/v1/submissions?{qs}"
+        payload = source.read_bytes() if (source.is_file() and source.name.lower().endswith((".tar.gz", ".tgz"))) else gbdl_bytes
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {args.v3_token.strip()}",
+                "Content-Type": "application/gzip",
+                "Content-Length": str(len(payload)),
+            },
+        )
+        try:
+            with urllib.request.build_opener(NoRedirect()).open(req, timeout=180) as resp:
+                print(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            raise SystemExit(f"v3 submit failed ({err.code}): {err.read(8192).decode('utf-8', 'replace')}") from None
+        return 0
+
+    handle = _resolve_handle(args.handle)
+    auth_pass = ensure_contributor_pass(problem, handle)
+    prep = desk("prepare-task", {"gap": gap_id, "kind": "prove"}, problem=problem)
+    gap = prep["gap"]
+    if gap["module"] != module or gap["file"] != entry:
+        raise SystemExit(f"Desk task mismatch: expected {module}/{entry}, got {gap['module']}/{gap['file']}")
+
+    if state_file.is_file():
+        st = json.loads(state_file.read_text(encoding="utf-8"))
+        token = st["token"]
+    else:
+        token = secrets.token_urlsafe(32)
+        st = {"token": token, "gap": gap_id, "module": module, "handle": handle}
+        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+
+    body: dict[str, Any] = {
+        "gap": gap_id,
+        "kind": "prove",
+        "module": module,
+        "statement_sha256": hashlib.sha256(gap["statement"].encode("utf-8")).hexdigest(),
+        "source_sha256": source_sha256,
+        "kproof_sha256": None,
+        "agent": {
+            "model": args.model,
+            "harness": args.harness,
+            "harness_version": args.harness_version,
+        },
+    }
+    if len(manifest) > 1:
+        body["files"] = manifest
+
+    receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
+    st["submission_id"] = receipt.get("submission_id")
+    state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+
+    if receipt.get("already_received"):
+        print(json.dumps({"already_received": True, **receipt}, indent=2, ensure_ascii=False))
+        return 0
+
+    put_req = urllib.request.Request(
+        receipt["upload_url"],
+        data=gbdl_bytes,
+        method="PUT",
+        headers={
+            "Content-Type": "application/gzip",
+            "Content-Length": str(len(gbdl_bytes)),
+            "X-Goldbach-Upload-Ticket": receipt["upload_ticket"],
+        },
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(put_req, timeout=300) as resp:
+            upload_res = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        raise SystemExit(f"Upload failed ({err.code}): {err.read(8192).decode('utf-8', 'replace')}") from None
+
+    print(json.dumps({
+        "submitted": True,
+        "gap": gap_id,
+        "submission_id": receipt["submission_id"],
+        "points_locked": receipt.get("points"),
+        "upload": upload_res,
+        "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id} --status",
+    }, indent=2, ensure_ascii=False))
+    return 0

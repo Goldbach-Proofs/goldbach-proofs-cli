@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "goldbach-proofs-cli"
+dynamic = ["version"]
+description = "Zero-dependency Python CLI for Goldbach Desk & archive/gap proof submissions"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+goldbach-cli = "goldbach_cli.entrypoint:run"
+gb = "goldbach_cli.entrypoint:run"
+
+[tool.setuptools.dynamic]
+version = {attr = "goldbach_cli.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["goldbach_cli*"]

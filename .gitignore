@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local upstream reference mirrors (not part of runtime CLI)
+reference/
+
+# Local direct-submit state files
+.submit-state-*.json
