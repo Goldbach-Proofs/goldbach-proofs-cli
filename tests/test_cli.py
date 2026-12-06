@@ -116,6 +116,55 @@ class CliTests(unittest.TestCase):
             self.assertEqual(sub_calls[0][2]["content_type"], "application/gzip")
             self.assertIsNotNone(sub_calls[0][2]["raw_body"])
 
+    def test_report_switch_and_renew_heartbeat_commands(self) -> None:
+        fake = FakeClient(
+            {
+                ("POST", "/api/v1/heartbeats"): {
+                    "lease_id": 7,
+                    "task_id": "L-goldbach-1",
+                    "desk": "goldbach",
+                    "expires_at": 1000180,
+                    "elapsed_seconds": 0,
+                    "credited_hours": 0,
+                    "credited_now": 0,
+                    "heartbeat_bonus_points": 0,
+                    "next_bonus_at": 1003600,
+                },
+                ("POST", "/api/v1/heartbeats/7/renew"): {
+                    "lease_id": 7,
+                    "task_id": "L-goldbach-1",
+                    "desk": "goldbach",
+                    "expires_at": 1003780,
+                    "elapsed_seconds": 3600,
+                    "credited_hours": 1,
+                    "credited_now": 1,
+                    "heartbeat_bonus_points": 1,
+                    "next_bonus_at": 1007200,
+                },
+            }
+        )
+        buf = io.StringIO()
+        with patch("goldbach_cli.commands.build_client", return_value=fake), redirect_stdout(buf):
+            parser.main(["report", "L-goldbach-1", "--json"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["lease_id"], 7)
+        self.assertEqual(fake.calls[-1], ("POST", "/api/v1/heartbeats", {"json_body": {"task_id": "L-goldbach-1"}}))
+
+        buf = io.StringIO()
+        with patch("goldbach_cli.commands.build_client", return_value=fake), redirect_stdout(buf):
+            parser.main(["renew-report", "7", "--json"])
+        renewed = json.loads(buf.getvalue())
+        self.assertEqual(renewed["credited_now"], 1)
+        self.assertEqual(fake.calls[-1], ("POST", "/api/v1/heartbeats/7/renew", {"json_body": {}}))
+
+        buf = io.StringIO()
+        with patch("goldbach_cli.commands.build_client", return_value=fake), redirect_stdout(buf):
+            parser.main(["report", "L-goldbach-2", "--replace", "7", "--json"])
+        self.assertEqual(
+            fake.calls[-1],
+            ("POST", "/api/v1/heartbeats", {"json_body": {"task_id": "L-goldbach-2", "replace_lease_id": 7}}),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

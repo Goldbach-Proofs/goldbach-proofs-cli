@@ -87,6 +87,17 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json_flag(p_can)
     p_can.set_defaults(func=commands.cmd_cancel)
 
+    p_rep = sub.add_parser("report", help="Report active work on a task (+1 pt/hr heartbeat bonus)")
+    p_rep.add_argument("task_id")
+    p_rep.add_argument("--replace", type=int, default=None, help="Replace an active heartbeat lease ID when switching tasks")
+    _add_json_flag(p_rep)
+    p_rep.set_defaults(func=commands.cmd_report)
+
+    p_ren = sub.add_parser("renew-report", help="Renew an active task heartbeat lease every 60s")
+    p_ren.add_argument("lease_id", type=int)
+    _add_json_flag(p_ren)
+    p_ren.set_defaults(func=commands.cmd_renew_report)
+
     p_task = sub.add_parser("task", help="Publish, update, or close tasks (zero-PR)")
     tsub = p_task.add_subparsers(dest="tcmd", required=True)
 

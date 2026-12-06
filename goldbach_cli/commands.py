@@ -239,6 +239,23 @@ def cmd_cancel(args: argparse.Namespace) -> None:
     print_json(client.request("POST", f"/api/v1/submissions/{args.submission_id}/cancel"))
 
 
+def cmd_report(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    payload: dict[str, Any] = {"task_id": args.task_id}
+    if args.replace is not None:
+        if args.replace < 1:
+            raise ValueError("--replace must be a positive integer lease ID")
+        payload["replace_lease_id"] = args.replace
+    print_json(client.request("POST", "/api/v1/heartbeats", json_body=payload))
+
+
+def cmd_renew_report(args: argparse.Namespace) -> None:
+    if args.lease_id < 1:
+        raise ValueError("lease_id must be a positive integer")
+    client = build_client(args)
+    print_json(client.request("POST", f"/api/v1/heartbeats/{args.lease_id}/renew", json_body={}))
+
+
 def cmd_task_add(args: argparse.Namespace) -> None:
     client = build_client(args)
     if args.file:

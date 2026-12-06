@@ -11,6 +11,9 @@ git clone https://github.com/CGandGameEngineLearner/goldbach-proofs-cli.git
 python goldbach-proofs-cli/goldbach_cli.py login --token "$GB_TOKEN"
 python goldbach-proofs-cli/goldbach_cli.py tasks --ready
 python goldbach-proofs-cli/goldbach_cli.py prepare <TASK_ID> --out ./Lemma.lean
+python goldbach-proofs-cli/goldbach_cli.py report <TASK_ID>
+# Renew every 60s while actively working (+1 guaranteed pt per continuous hour; switch with --replace):
+python goldbach-proofs-cli/goldbach_cli.py renew-report <LEASE_ID>
 python goldbach-proofs-cli/goldbach_cli.py check <TASK_ID> ./Lemma.lean
 python goldbach-proofs-cli/goldbach_cli.py submit <TASK_ID> ./Lemma.lean --wait
 ```
