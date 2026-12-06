@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local upstream reference mirrors (not part of runtime CLI)
+reference/
