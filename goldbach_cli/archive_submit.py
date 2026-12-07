@@ -28,9 +28,10 @@ from typing import Any
 from .config import SITE, authenticated_login, infer_problem_for_gap
 from .http_auth import NoRedirect, desk, ensure_contributor_pass
 
-MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_FILE_BYTES = 128 * 1024
 MAX_BUNDLE_BYTES = 8 * 1024 * 1024
 MAX_BUNDLE_FILES = 64
+MAX_SUBDIR_DEPTH = 3
 
 ENTRY_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*\.lean$")
 BUNDLE_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*(?:/[A-Z][A-Za-z0-9]*)*\.lean$")
@@ -147,6 +148,9 @@ def validate_bundle(
     files: dict[str, bytes],
     entry: str,
     expected_statement: str | None = None,
+    *,
+    max_file_bytes: int = MAX_FILE_BYTES,
+    max_subdir_depth: int = MAX_SUBDIR_DEPTH,
 ) -> tuple[list[dict[str, Any]], str]:
     """Validate bundle structure, static Lean guards, statement match, and import DAG."""
     errors: list[str] = []
@@ -164,8 +168,13 @@ def validate_bundle(
         raw = files[rel]
         if not BUNDLE_PATH_RE.fullmatch(rel) or (rel != entry and not rel.startswith(prefix)):
             errors.append(f"disallowed path: {rel}")
-        if not 1 <= len(raw) <= MAX_FILE_BYTES:
-            errors.append(f"invalid size for {rel}: {len(raw)} bytes")
+        elif rel != entry and rel[len(prefix):].count("/") > max_subdir_depth:
+            errors.append(f"{rel}: helper subdirectory depth exceeds {max_subdir_depth}")
+        if not 1 <= len(raw) <= max_file_bytes:
+            errors.append(
+                f"invalid size for {rel}: {len(raw)} bytes (limit {max_file_bytes} bytes / 128 KiB; "
+                f"split larger proofs into helper modules under {prefix})"
+            )
         total += len(raw)
         sha = hashlib.sha256(raw).hexdigest()
         manifest.append({"bytes": len(raw), "path": rel, "sha256": sha})
