@@ -83,6 +83,42 @@ class ArchiveSubmitTests(unittest.TestCase):
         msg = str(ctx.exception)
         self.assertIn("unreachable", msg)
 
+    def test_validate_bundle_enforces_128_kib_per_file_and_subdir_depth(self) -> None:
+        entry = "lean/Conjectures/Goldbach/Sized.lean"
+        oversized = (
+            "import Mathlib\ntheorem Conjectures.Goldbach.Sized : True := trivial\n"
+            + ("-- " + "a" * 76 + "\n") * 1700
+        ).encode("utf-8")
+        self.assertGreater(len(oversized), 128 * 1024)
+        with self.assertRaises(SystemExit) as ctx:
+            archive_submit.validate_bundle({entry: oversized}, entry)
+        self.assertIn("128 KiB", str(ctx.exception))
+
+        # Split across two <= 128 KiB files (> 128 KiB total) passes cleanly
+        pad = ("-- " + "b" * 76 + "\n") * 1000  # ~80 KiB each
+        h1 = "lean/Conjectures/Goldbach/Sized/PartA.lean"
+        h2 = "lean/Conjectures/Goldbach/Sized/Sub/PartB.lean"
+        split_files = {
+            h1: ("import Mathlib\n" + pad + "lemma partA : True := trivial\n").encode("utf-8"),
+            h2: ("import Mathlib\nimport Conjectures.Goldbach.Sized.PartA\n" + pad + "lemma partB : True := partA\n").encode("utf-8"),
+            entry: b"import Mathlib\nimport Conjectures.Goldbach.Sized.Sub.PartB\ntheorem Conjectures.Goldbach.Sized : True := partB\n",
+        }
+        self.assertGreater(sum(len(v) for v in split_files.values()), 128 * 1024)
+        manifest, _ = archive_submit.validate_bundle(split_files, entry)
+        self.assertEqual(len(manifest), 3)
+
+        # Helper subdir depth > 3 rejected
+        too_deep = "lean/Conjectures/Goldbach/Sized/A/B/C/D/Leaf.lean"
+        with self.assertRaises(SystemExit) as ctx_deep:
+            archive_submit.validate_bundle(
+                {
+                    entry: b"import Mathlib\nimport Conjectures.Goldbach.Sized.A.B.C.D.Leaf\ntheorem Conjectures.Goldbach.Sized : True := trivial\n",
+                    too_deep: b"import Mathlib\nlemma leaf : True := trivial\n",
+                },
+                entry,
+            )
+        self.assertIn("depth", str(ctx_deep.exception))
+
     def test_submit_gap_dry_run_via_cli(self) -> None:
         entry = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4.lean"
         stmt = "1 + 1 = 2"
