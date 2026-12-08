@@ -156,8 +156,8 @@ def read_submission_sources(repo_root, base, head, gap, kind):
         source = (repo_root / entry).read_bytes()
         local_check_proof(source, gap, repo_root)
         return {entry: source}
-    if kind not in ("prove", "refute") or entry not in changes or not 2 <= len(changes) <= 64:
-        raise SystemExit("The task branch must add the assigned Lean file and up to 63 helper files.")
+    if kind not in ("prove", "refute") or entry not in changes or not 2 <= len(changes) <= 96:
+        raise SystemExit("The task branch must add the assigned Lean file and up to 95 helper files.")
     prefix = entry.removesuffix(".lean") + "/"
     for path, (_, mode, _, _, status) in changes.items():
         if (mode != "100644" or status != "A" or (path != entry and not path.startswith(prefix))
@@ -174,9 +174,9 @@ def read_submission_sources(repo_root, base, head, gap, kind):
         blob = changes[path][3]
         size = int(subprocess.check_output(["git", "cat-file", "-s", blob], cwd=repo_root))
         total += size
-        if not 1 <= size <= MAX_PROOF_BYTES or total > 8 * 1024 * 1024:
+        if not 1 <= size <= MAX_PROOF_BYTES or total > 12 * 1024 * 1024:
             raise SystemExit(
-                f"Proof folder exceeds source size limits (128 KiB/file, 8 MiB total) or contains an empty file: {path}"
+                f"Proof folder exceeds source size limits (128 KiB/file, 12 MiB total) or contains an empty file: {path}"
             )
         source = subprocess.check_output(["git", "cat-file", "blob", blob], cwd=repo_root)
         local_check_proof(source, gap, repo_root, bundle_modules=modules, require_theorem=path == entry)

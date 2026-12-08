@@ -245,10 +245,10 @@ def local_preflight(
     """Client-side preflight driven dynamically by GET /api/v1/policy."""
     errors: list[str] = []
     max_file = int(policy_doc.get("max_file_bytes", 128 * 1024))
-    max_bundle = int(policy_doc.get("max_bundle_bytes", 8 * 1024 * 1024))
-    max_files = int(policy_doc.get("max_bundle_files", 64))
+    max_bundle = int(policy_doc.get("max_bundle_bytes", 12 * 1024 * 1024))
+    max_files = int(policy_doc.get("max_bundle_files", 96))
     max_subdir_depth = int(policy_doc.get("max_subdir_depth", 3))
-    max_closure = int(policy_doc.get("max_outside_closure", 32))
+    max_closure = int(policy_doc.get("max_outside_closure", 128))
     prefixes = tuple(
         policy_doc.get("always_allowed_import_prefixes")
         or ("Mathlib", "Main", "Statements", "Lib.", "New.", "ResearchSupport.Defs")
