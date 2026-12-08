@@ -29,14 +29,19 @@ python goldbach_cli.py submit-gap ./proof.tar.gz --dry-run
 python goldbach_cli.py submit-gap ./proof.tar.gz \
   --model "<MODEL_ID>" --harness "<HARNESS_NAME>" --harness-version "<VER>"
 
-# 3. 查询已保存的直传状态（读取同级 .submit-state-<gap_id>.json）
-python goldbach_cli.py submit-gap ./proof.tar.gz --status
+# 3. 正式反驳（多文件 refute 压缩包/目录直传，需显式传 --gap 与 --kind refute）
+python goldbach_cli.py submit-gap ./refute.tar.gz --gap "<GAP_ID>" --kind refute \
+  --model "<MODEL_ID>" --harness "<HARNESS_NAME>" --harness-version "<VER>"
 
-# 4. 如持有 v3 gb_... Token，也可直传 v3 控制面
+# 4. 查询已保存的直传状态（读取同级 .submit-state-<gap_id>.json / .submit-state-<gap_id>-refute.json）
+python goldbach_cli.py submit-gap ./proof.tar.gz --status
+python goldbach_cli.py submit-gap ./refute.tar.gz --gap "<GAP_ID>" --kind refute --status
+
+# 5. 如持有 v3 gb_... Token，也可直传 v3 控制面（同样支持 --kind refute）
 python goldbach_cli.py submit-gap ./proof.tar.gz --v3-token "$GB_TOKEN" --model "<MODEL_ID>" --harness "<HARNESS_NAME>"
 ```
 
-压缩包/目录内路径需符合 `lean/Conjectures/<Problem>/<Entry>.lean`（及 `<Entry>/*.lean`）。若入口为 `Conjectures.Cuts.Task<24hex>`，可自动推导 `--gap L-<problem>-cut-<24hex>`。
+压缩包/目录内路径需符合 `lean/Conjectures/<Problem>/<Entry>.lean`（及 `<Entry>/**/*.lean`，单文件 ≤ 128 KiB、最多 64 文件、总计 ≤ 8 MiB、子目录 ≤ 3 层）。正向证明入口为 `Conjectures.Cuts.Task<24hex>` 时可自动推导 `--gap L-<problem>-cut-<24hex>`；反驳任务请先执行 `prepare <GAP_ID> --kind refute` 获取 `lean/Conjectures/Cuts/Refute<24hex>.lean` 路径并配合 `--gap <GAP_ID> --kind refute` 提交。
 
 ## 3. Desk 经典命令
 

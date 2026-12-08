@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from goldbach_cli import archive_submit, entrypoint
+from goldbach_cli import archive_submit, entrypoint, lean_guard
 
 
 def _make_tar_gz(path: Path, files: dict[str, bytes]) -> None:
@@ -142,7 +143,116 @@ class ArchiveSubmitTests(unittest.TestCase):
             self.assertTrue(out["dry_run"])
             self.assertEqual(out["preflight"], "PASS")
             self.assertEqual(out["gap"], "L-goldbach-cut-43eedbd602c52072bc2f63c4")
+            self.assertEqual(out["kind"], "prove")
             self.assertTrue(out["statement_matched"])
+
+    def test_submit_gap_refute_multi_file_dry_run_and_target_check(self) -> None:
+        gap_id = "L-goldbach-cut-43eedbd602c52072bc2f63c4"
+        module = "Conjectures.Cuts.Refute0123456789abcdef01234567"
+        entry = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567.lean"
+        helper = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567/Witness.lean"
+        stmt = "1 + 1 = 3"
+        files = {
+            entry: (
+                "import Mathlib\n"
+                "import Conjectures.Cuts.Refute0123456789abcdef01234567.Witness\n"
+                f"theorem {module} : ¬ ({stmt}) := witness_refutes\n"
+            ).encode("utf-8"),
+            helper: f"import Mathlib\nlemma witness_refutes : ¬ ({stmt}) := by decide\n".encode("utf-8"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tgz = Path(tmp) / "refute.tar.gz"
+            _make_tar_gz(tgz, files)
+            buf = io.StringIO()
+            with (
+                patch(
+                    "goldbach_cli.archive_submit.desk",
+                    return_value={
+                        "gap": {
+                            "id": gap_id,
+                            "module": module,
+                            "file": entry,
+                            "statement": stmt,
+                            "claims_closed": False,
+                        },
+                        "kind": "refute",
+                    },
+                ) as mock_desk,
+                patch(
+                    "sys.argv",
+                    ["goldbach_cli.py", "submit-gap", str(tgz), "--gap", gap_id, "--kind", "refute", "--dry-run"],
+                ),
+                redirect_stdout(buf),
+            ):
+                entrypoint.main()
+            mock_desk.assert_called_once_with("prepare-task", {"gap": gap_id, "kind": "refute"}, problem="goldbach")
+            out = json.loads(buf.getvalue())
+            self.assertTrue(out["dry_run"])
+            self.assertEqual(out["preflight"], "PASS")
+            self.assertEqual(out["gap"], gap_id)
+            self.assertEqual(out["kind"], "refute")
+            self.assertEqual(out["file_count"], 2)
+            self.assertTrue(out["statement_matched"])
+
+            # Wrong refute module name is caught during preflight
+            with (
+                patch(
+                    "goldbach_cli.archive_submit.desk",
+                    return_value={
+                        "gap": {
+                            "id": gap_id,
+                            "module": "Conjectures.Cuts.Refuteffffffffffffffffffffffff",
+                            "file": "lean/Conjectures/Cuts/Refuteffffffffffffffffffffffff.lean",
+                            "statement": stmt,
+                            "claims_closed": False,
+                        },
+                        "kind": "refute",
+                    },
+                ),
+                patch(
+                    "sys.argv",
+                    ["goldbach_cli.py", "submit-gap", str(tgz), "--gap", gap_id, "--kind", "refute", "--dry-run"],
+                ),
+            ):
+                with self.assertRaises(SystemExit) as ctx:
+                    entrypoint.main()
+            self.assertIn("refute target mismatch", str(ctx.exception))
+
+    def test_lean_guard_allows_multi_file_refute_and_rejects_cut(self) -> None:
+        module = "Conjectures.Cuts.Refute0123456789abcdef01234567"
+        entry = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567.lean"
+        helper = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567/Part1.lean"
+        files = {
+            entry: (
+                "import Mathlib\n"
+                "import Conjectures.Cuts.Refute0123456789abcdef01234567.Part1\n"
+                f"theorem {module} : Not False := part1\n"
+            ).encode("utf-8"),
+            helper: b"import Mathlib\nlemma part1 : Not False := fun h => h\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            (repo / "README.md").write_text("init\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            for rel, data in files.items():
+                p = repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "refute bundle"], cwd=repo, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            gap = {"file": entry, "module": module, "imports": []}
+            got = lean_guard.read_submission_sources(repo, base, head, gap, "refute")
+            self.assertEqual(set(got.keys()), set(files.keys()))
+            with self.assertRaises(SystemExit):
+                lean_guard.read_submission_sources(repo, base, head, gap, "cut")
 
 
 if __name__ == "__main__":
