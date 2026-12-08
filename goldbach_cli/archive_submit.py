@@ -29,8 +29,8 @@ from .config import SITE, authenticated_login, infer_problem_for_gap
 from .http_auth import NoRedirect, desk, ensure_contributor_pass
 
 MAX_FILE_BYTES = 128 * 1024
-MAX_BUNDLE_BYTES = 12 * 1024 * 1024
-MAX_BUNDLE_FILES = 96
+MAX_BUNDLE_BYTES = 16 * 1024 * 1024
+MAX_BUNDLE_FILES = 128
 MAX_SUBDIR_DEPTH = 3
 
 ENTRY_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*\.lean$")
