@@ -53,3 +53,28 @@ python goldbach_cli.py submit-gap ./proof.tar.gz --v3-token "$GB_TOKEN" --model 
 - `python goldbach_cli.py status --gap <GAP_ID> --wait`
 - `python goldbach_cli.py models --provider <PROVIDER>`
 - `python goldbach_cli.py review <TARGET> --body "..."` / `reviews <TARGET>`
+
+## 4. v3 控制面发题与管理命令（`v3` / `gb_cli.py`，原 `gb.py`）
+
+面向持有 `gb_...` 控制面 Token 的出题人/管理员，直接对接 `/api/v1/*` 接口（零 PR 发题、改元数据、开关/移动/删除任务、管理路线与 v3 直传）：
+
+```bash
+# 登录保存 Token（或使用环境变量 GB_URL / GB_TOKEN / GB_UNIX_SOCKET）
+python goldbach_cli.py v3 login --token "$GB_TOKEN"
+python goldbach_cli.py v3 whoami
+
+# 零 PR 发题 / 批量发题（JSON 文件或命令行参数）
+python goldbach_cli.py v3 task add --file ./tasks.json --wait
+python goldbach_cli.py v3 task update <TASK_ID> --brief-zh "..." --route <ROUTE_ID>
+python goldbach_cli.py v3 task close <TASK_ID> --reason "..."
+python goldbach_cli.py v3 task reopen <TASK_ID>
+python goldbach_cli.py v3 task move <TASK_ID> --desk <DESK> --route <ROUTE_ID>
+python goldbach_cli.py v3 task visibility <TASK_ID> --visibility hidden --reason "..."
+python goldbach_cli.py v3 task delete <TASK_ID> --reason "..."
+
+# 路线管理
+python goldbach_cli.py v3 route add --desk goldbach --id <ROUTE_ID> --title-zh "..." --title-en "..."
+python goldbach_cli.py v3 route delete --desk goldbach --id <ROUTE_ID> --reason "..."
+```
+
+也可直接运行独立兼容入口 `python gb_cli.py ...`（或安装后的 `gb ...`），参数与 `goldbach_cli.py v3 ...` 完全一致。

@@ -49,6 +49,7 @@ from .submissions import (
 )
 from . import __version__
 from .archive_submit import submit_gap_archive
+from .v3_control import main as v3_control_main
 from .recovery import (
     recover_lease,
     release_checkout_lease,
@@ -58,6 +59,9 @@ from .recovery import (
 
 
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "v3":
+        v3_control_main(sys.argv[2:], prog="goldbach_cli.py v3")
+        return
     parser = argparse.ArgumentParser(prog="goldbach_cli.py", description=__doc__)
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     modes = parser.add_subparsers(dest="action", required=True)
@@ -159,7 +163,16 @@ def main():
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")
     submit_gap.add_argument("--status", action="store_true", help="Poll status of saved Desk direct submission")
+    v3_cmd = modes.add_parser(
+        "v3",
+        help="v3 Control-Plane (/api/v1/*) task publishing, route management, and token CLI (formerly gb.py)",
+        add_help=False,
+    )
+    v3_cmd.add_argument("v3_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.action == "v3":
+        v3_control_main(args.v3_args, prog="goldbach_cli.py v3")
+        return
     if args.action == "submit-gap":
         rc = submit_gap_archive(args)
         if rc:

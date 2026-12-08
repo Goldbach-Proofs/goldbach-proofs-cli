@@ -1,6 +1,6 @@
 """Goldbach CLI package (zero external dependencies)."""
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"
 
 from . import (
     archive_submit,
@@ -13,6 +13,7 @@ from . import (
     recovery,
     review,
     submissions,
+    v3_control,
 )
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "recovery",
     "review",
     "submissions",
+    "v3_control",
 ]
