@@ -382,9 +382,26 @@ def poll_status(state, *, attempts=2, delay=10):
 
 
 def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
+    seen_log = ""
+    last_stage = None
+    streamed_log = False
     while True:
         info = poll_status(state, attempts=6 if wait else 2)
-        if not wait or info.get("state") in {"accepted", "rejected", "released", "expired", "error"}:
+        terminal = info.get("state") in {"accepted", "rejected", "released", "expired", "error"}
+        if wait and not as_json:
+            cur_stage = (info.get("state"), info.get("ci_stage"))
+            if cur_stage != last_stage:
+                stage_txt = f" stage={info['ci_stage']}" if info.get("ci_stage") else ""
+                print(f"[{time.strftime('%H:%M:%S')}] state={info.get('state')}{stage_txt}", flush=True)
+                last_stage = cur_stage
+            cur_log = info.get("ci_log") or ""
+            if cur_log and cur_log != seen_log:
+                delta = cur_log[len(seen_log):] if cur_log.startswith(seen_log) else cur_log
+                if delta.strip():
+                    print(delta.rstrip("\n"), flush=True)
+                    streamed_log = True
+                seen_log = cur_log
+        if not wait or terminal:
             break
         time.sleep(max(3, poll_seconds))
     if as_json:
@@ -392,6 +409,8 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
         return
     print(f"Task:       {info['gap']} ({info['kind']})")
     print(f"State:      {info['state']}" + (f" ({info['verdict']})" if info.get("verdict") else ""))
+    if info.get("ci_stage"):
+        print(f"Stage:      {info['ci_stage']}")
     if info.get("points") is not None:
         label = "Quoted points" if info.get("reward_pool") else "Points"
         print(f"{label}: {info['points']}")
@@ -411,6 +430,9 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
         print(f"Published:  https://github.com/{REPO}/commit/{info['published_sha']}")
     if info.get("diagnostic"):
         print(f"Diagnostic: {info['diagnostic']}")
+    if info.get("ci_log") and not streamed_log:
+        suffix = " (tail)" if info.get("ci_log_truncated") else ""
+        print(f"CI Log{suffix}:\n{info['ci_log'].rstrip()}")
     mod = info.get("moderation") or {}
     if mod.get("strikes") or mod.get("banned"):
         print(f"Moderation: strikes={mod.get('strikes', 0)}/5, throttled={mod.get('throttled', False)}, banned={mod.get('banned', False)}")

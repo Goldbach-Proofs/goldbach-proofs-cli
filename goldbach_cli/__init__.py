@@ -1,6 +1,6 @@
 """Goldbach CLI package (zero external dependencies)."""
 
-__version__ = "2.4.0"
+__version__ = "2.4.1"
 
 from . import (
     archive_submit,

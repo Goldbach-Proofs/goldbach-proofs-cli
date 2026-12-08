@@ -466,12 +466,20 @@ def cmd_check(args: argparse.Namespace) -> None:
 
 def _wait_submission(client: Client, sub_id: str, *, poll_interval: float = 2.0, as_json: bool = False) -> dict[str, Any]:
     last_state = None
+    seen_log = ""
     while True:
         sub = client.request("GET", f"/api/v1/submissions/{sub_id}")
         stage = (sub.get("job") or {}).get("stage", sub["state"])
-        if not as_json and (sub["state"], stage) != last_state:
-            print(f"  [{time.strftime('%H:%M:%S')}] {sub_id} state={sub['state']} stage={stage}", flush=True)
-            last_state = (sub["state"], stage)
+        if not as_json:
+            if (sub["state"], stage) != last_state:
+                print(f"  [{time.strftime('%H:%M:%S')}] {sub_id} state={sub['state']} stage={stage}", flush=True)
+                last_state = (sub["state"], stage)
+            cur_log = sub.get("ci_log") or ""
+            if cur_log and cur_log != seen_log:
+                delta = cur_log[len(seen_log):] if cur_log.startswith(seen_log) else cur_log
+                if delta.strip():
+                    print(delta.rstrip("\n"), flush=True)
+                seen_log = cur_log
         if sub["state"] in ("accepted", "rejected", "error", "cancelled", "superseded"):
             return sub
         time.sleep(poll_interval)

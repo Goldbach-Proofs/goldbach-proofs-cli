@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from goldbach_cli import entrypoint, v3_control
+from goldbach_cli import entrypoint, submissions, v3_control
 
 
 class V3ControlTests(unittest.TestCase):
@@ -121,6 +121,47 @@ class V3ControlTests(unittest.TestCase):
             verified_modules=set(),
         )
         self.assertTrue(any("single file" in e for e in cut_errs), cut_errs)
+
+    def test_desk_show_status_displays_ci_stage_and_log(self) -> None:
+        buf = io.StringIO()
+        sample = {
+            "gap": "L-goldbach-demo",
+            "kind": "prove",
+            "state": "checking",
+            "ci_stage": "compiling",
+            "ci_log": "[1/2] OK Conjectures.Demo (2j/4t) wall=10.0s peak=6.50GiB\n",
+            "ci_log_truncated": True,
+        }
+        with patch("goldbach_cli.submissions.poll_status", return_value=sample), redirect_stdout(buf):
+            submissions.show_status({"token": "tok"}, as_json=False, wait=False)
+        text = buf.getvalue()
+        self.assertIn("Stage:      compiling", text)
+        self.assertIn("CI Log (tail):", text)
+        self.assertIn("peak=6.50GiB", text)
+
+    def test_v3_wait_submission_streams_ci_log_deltas(self) -> None:
+        fake_client = MagicMock()
+        fake_client.request.side_effect = [
+            {
+                "id": "sub_1",
+                "state": "running",
+                "job": {"stage": "compiling"},
+                "ci_log": "[1/2] OK ModA (4j/4t) peak=2.0GiB\n",
+            },
+            {
+                "id": "sub_1",
+                "state": "accepted",
+                "job": {"stage": "completed"},
+                "ci_log": "[1/2] OK ModA (4j/4t) peak=2.0GiB\n[2/2] OK ModB (2j/4t) peak=8.0GiB\n",
+            },
+        ]
+        buf = io.StringIO()
+        with patch("goldbach_cli.v3_control.time.sleep"), redirect_stdout(buf):
+            final = v3_control._wait_submission(fake_client, "sub_1", poll_interval=0.01, as_json=False)
+        self.assertEqual(final["state"], "accepted")
+        out = buf.getvalue()
+        self.assertEqual(out.count("OK ModA"), 1)
+        self.assertEqual(out.count("OK ModB"), 1)
 
 
 if __name__ == "__main__":
