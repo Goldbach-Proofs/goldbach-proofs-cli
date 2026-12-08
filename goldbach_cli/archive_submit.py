@@ -339,7 +339,7 @@ def submit_gap_archive(args: Any) -> int:
 
     manifest, source_sha256 = validate_bundle(files, entry, expected_statement=live_gap["statement"] if live_gap else None)
     gbdl_bytes = pack_gbdl_v2(manifest, files)
-    summary = {
+    summary: dict[str, Any] = {
         "archive": str(source),
         "gap": gap_id,
         "kind": kind,
@@ -352,6 +352,37 @@ def submit_gap_archive(args: Any) -> int:
         "live_claims_closed": live_gap.get("claims_closed") if live_gap else None,
         "statement_matched": bool(live_gap),
     }
+
+    if getattr(args, "leck", False):
+        from .leck_preflight import find_lean_project, run_leck_preflight
+
+        project_arg = getattr(args, "project", None)
+        lean_dir = Path(project_arg) if project_arg else find_lean_project(source)
+        if lean_dir is None:
+            raise SystemExit(
+                "--leck requires a Lean Lake project (lakefile.toml / lakefile.lean). "
+                "Run from inside the proof repo or pass --project <path/to/lean>."
+            )
+        extra_mods = [p.removeprefix("lean/").removesuffix(".lean").replace("/", ".") for p in files]
+        leck_res = run_leck_preflight(
+            lean_dir=lean_dir,
+            module=module,
+            theorem=module,
+            expected_statement=live_gap["statement"] if live_gap else None,
+            kind=kind,
+            jobs=int(getattr(args, "leck_jobs", 1) or 1),
+            threads=int(getattr(args, "leck_threads", 1) or 1),
+            fresh=True,
+            no_build=bool(getattr(args, "leck_no_build", False)),
+            leck_version=getattr(args, "leck_version", None),
+            leck_bin=getattr(args, "leck_bin", None),
+            extra_modules=extra_mods,
+            expected_source_files=files,
+        )
+        summary["leck"] = leck_res
+        if not leck_res.get("ok"):
+            print(json.dumps({"dry_run": bool(args.dry_run), "preflight": "FAIL", **summary}, indent=2, ensure_ascii=False))
+            return 1
 
     if args.dry_run:
         print(json.dumps({"dry_run": True, "preflight": "PASS", **summary}, indent=2, ensure_ascii=False))

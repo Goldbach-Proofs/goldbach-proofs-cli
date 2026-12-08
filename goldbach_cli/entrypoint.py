@@ -49,6 +49,7 @@ from .submissions import (
 )
 from . import __version__
 from .archive_submit import submit_gap_archive
+from .leck_preflight import DEFAULT_LECK_VERSION, leck_command
 from .v3_control import main as v3_control_main
 from .recovery import (
     recover_lease,
@@ -163,6 +164,39 @@ def main():
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")
     submit_gap.add_argument("--status", action="store_true", help="Poll status of saved Desk direct submission")
+    submit_gap.add_argument("--leck", action="store_true", help="Run local Leck Lean 4 kernel replay & axiom check (auto-downloads prebuilt leck binary)")
+    submit_gap.add_argument("--project", type=Path, help="Lean Lake project directory (containing lakefile.toml) for --leck")
+    submit_gap.add_argument("--leck-jobs", type=int, default=1, help="Parallel module replay lanes for --leck (default: 1)")
+    submit_gap.add_argument("--leck-threads", type=int, default=1, help="Kernel threads per module for --leck (default: 1)")
+    submit_gap.add_argument("--leck-no-build", action="store_true", help="Require up-to-date .olean files without running lake build")
+    submit_gap.add_argument("--leck-version", default=None, help=f"Leck release version to auto-download (default: {DEFAULT_LECK_VERSION})")
+    submit_gap.add_argument("--leck-bin", default=None, help="Path to an existing local leck executable")
+
+    leck_cmd = modes.add_parser("leck", help="install prebuilt multi-platform leck binary or run local Lean 4 kernel preflight")
+    leck_sub = leck_cmd.add_subparsers(dest="leck_action", required=True)
+    leck_install = leck_sub.add_parser("install", help="download & SHA-256 verify prebuilt leck + leck-worker for this OS")
+    leck_install.add_argument("--version", default=None, help=f"Leck release version (default: {DEFAULT_LECK_VERSION})")
+    leck_install.add_argument("--force", action="store_true", help="re-download even if already cached")
+    leck_install.add_argument("--leck-bin", default=None, help="verify an explicit local leck binary instead of downloading")
+    leck_check = leck_sub.add_parser("check", help="run local Leck kernel replay, frozen statement match, and axiom audit")
+    leck_check.add_argument("target", help="Lean module (Conjectures.X), .lean file path, proof folder, or .tar.gz/.zip archive")
+    leck_check.add_argument("--project", type=Path, help="Lean Lake project directory (containing lakefile.toml / lakefile.lean)")
+    leck_check.add_argument("--theorem", help="Fully qualified theorem name (defaults to module name)")
+    leck_check.add_argument("--gap", help="Task ID for fetching live frozen statement (auto-inferred for Conjectures.Cuts.Task<24hex>)")
+    leck_check.add_argument("--kind", choices=("prove", "refute"), default="prove", help="Check prove (P) or refute (¬ P)")
+    leck_check.add_argument("--problem", default="goldbach", help="Desk slug (default: goldbach)")
+    leck_check.add_argument("--entry-file", help="Explicit entry file path when target is an archive/folder")
+    leck_check.add_argument("--expect", type=Path, help="Local UTF-8 file containing the expected Lean proposition")
+    leck_check.add_argument("--no-expect", action="store_true", help="Skip frozen statement matching and run `leck inspect` only")
+    leck_check.add_argument("--context", help="Optional +Module scope for --expect in non-Goldbach standalone projects")
+    leck_check.add_argument("-j", "--jobs", type=int, default=1, help="Parallel module replay lanes (default: 1)")
+    leck_check.add_argument("-t", "--threads", type=int, default=1, help="Kernel threads per module (default: 1)")
+    leck_check.add_argument("--no-build", action="store_true", help="Require existing .olean files without running lake build")
+    leck_check.add_argument("--reuse-target", action="store_true", help="Allow reusing cached target record instead of --fresh")
+    leck_check.add_argument("--artifact-dir", type=Path, help="Directory for persistent Leck verification records")
+    leck_check.add_argument("--leck-version", default=None, help=f"Leck release version (default: {DEFAULT_LECK_VERSION})")
+    leck_check.add_argument("--leck-bin", default=None, help="Path to an existing local leck executable")
+
     v3_cmd = modes.add_parser(
         "v3",
         help="v3 Control-Plane (/api/v1/*) task publishing, route management, and token CLI (formerly gb.py)",
@@ -172,6 +206,11 @@ def main():
     args = parser.parse_args()
     if args.action == "v3":
         v3_control_main(args.v3_args, prog="goldbach_cli.py v3")
+        return
+    if args.action == "leck":
+        rc = leck_command(args)
+        if rc:
+            raise SystemExit(rc)
         return
     if args.action == "submit-gap":
         rc = submit_gap_archive(args)

@@ -12,7 +12,21 @@ python goldbach-proofs-cli/goldbach_cli.py --help
 ## Highlights
 
 - **Desk workflow**: `auth`, `tasks`, `prepare`, `claim`, `report`, `renew-report`, `submit`, `status`, `release`, `models`, `review`, `reviews`, `workbench`, `catalogue-status`.
-- **Direct archive / folder submission (`submit-gap`)**: Submit `.tar.gz` / `.tgz` / `.zip` archives or proof folders directly with full 128 KiB/file & DAG reachability/cycle preflight, `--kind prove|refute`, `--dry-run`, `--status`, Desk `submit-direct` (`GBDL v1/v2`), or `--v3-token`.
+- **Direct archive / folder submission (`submit-gap`)**: Submit `.tar.gz` / `.tgz` / `.zip` archives or proof folders directly with full 128 KiB/file & DAG reachability/cycle preflight, `--kind prove|refute`, `--dry-run`, `--leck` local kernel replay, `--status`, Desk `submit-direct` (`GBDL v1/v2`), or `--v3-token`.
+- **Multi-platform local `leck` kernel preflight (`leck install` / `leck check`)**: Automatically downloads & SHA-256 verifies the prebuilt [`Goldbach-Proofs/leck`](https://github.com/Goldbach-Proofs/leck/releases) binary for Linux (`x86_64`), Windows (`x86_64`), or macOS (`arm64`), and runs CI-parity Lean 4 kernel replay, frozen statement matching, and axiom checks (`propext`, `Classical.choice`, `Quot.sound`) locally before uploading.
 - **v3 Control-Plane publishing & admin (`v3` / `gb_cli.py`)**: Zero-PR task publishing & management (`v3 login`, `v3 whoami`, `v3 task add/update/close/reopen/move/visibility/delete`, `v3 route add/delete`, `v3 submit`, `v3 check`, `v3 workers`, `v3 rankings`), replacing legacy `gb.py`.
+
+## Local `leck` Kernel Preflight (Linux / Windows / macOS)
+
+```bash
+# 1. Auto-download & SHA-256 verify prebuilt leck + leck-worker for your OS
+python goldbach_cli.py leck install
+
+# 2. Local kernel replay + live frozen statement match + axiom audit
+python goldbach_cli.py leck check lean/Conjectures/Cuts/Task<24hex>.lean --project ./lean -j 4
+
+# 3. Run static preflight + local leck kernel check before uploading
+python goldbach_cli.py submit-gap ./proof.tar.gz --dry-run --leck --project ./lean
+```
 
 See [.agents/skills/goldbach-cli/SKILL.md](.agents/skills/goldbach-cli/SKILL.md) for the agent skill specification.

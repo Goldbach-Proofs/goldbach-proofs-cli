@@ -22,8 +22,11 @@ description: >-
 支持 `.tar.gz` / `.tgz` / `.zip` 压缩包或目录，内置静态扫描 + import DAG 环路/可达性检查 + 线上命题比对：
 
 ```bash
-# 1. 本地预检 + 线上冻结命题校验（不上传）
+# 1. 本地静态预检 + 线上冻结命题校验（不上传）
 python goldbach_cli.py submit-gap ./proof.tar.gz --dry-run
+
+# 1b. 本地静态预检 + 自动下载对应平台 leck 二进制执行 Lean 4 内核重放与公理审计（不上传）
+python goldbach_cli.py submit-gap ./proof.tar.gz --dry-run --leck --project ./lean
 
 # 2. Desk 直传（默认走 prepare-task -> submit-direct -> GBDL v2 PUT，使用 gh 登录或 --handle）
 python goldbach_cli.py submit-gap ./proof.tar.gz \
@@ -42,6 +45,22 @@ python goldbach_cli.py submit-gap ./proof.tar.gz --v3-token "$GB_TOKEN" --model 
 ```
 
 压缩包/目录内路径需符合 `lean/Conjectures/<Problem>/<Entry>.lean`（及 `<Entry>/**/*.lean`，单文件 ≤ 128 KiB、最多 96 文件、总计 ≤ 12 MiB、子目录 ≤ 3 层，外部社区依赖闭包 ≤ 128）。正向证明入口为 `Conjectures.Cuts.Task<24hex>` 时可自动推导 `--gap L-<problem>-cut-<24hex>`；反驳任务请先执行 `prepare <GAP_ID> --kind refute` 获取 `lean/Conjectures/Cuts/Refute<24hex>.lean` 路径并配合 `--gap <GAP_ID> --kind refute` 提交。
+
+## 2.5 本地 `leck` 内核重放预检（Linux / Windows / macOS 自动下载二进制）
+
+无需手工编译 Rust，CLI 会自动按当前系统架构从 [`Goldbach-Proofs/leck`](https://github.com/Goldbach-Proofs/leck/releases) 下载对应平台二进制（`x86_64-unknown-linux-gnu` / `x86_64-pc-windows-msvc` / `aarch64-apple-darwin`）、校验 SHA-256 并缓存到本地，使用与 CI v4 一致的 `baseline` + 公理白名单（`propext`, `Classical.choice`, `Quot.sound`）完成本地内核级核验：
+
+```bash
+# 仅下载并校验本机 leck + leck-worker 二进制
+python goldbach_cli.py leck install
+
+# 直接核验单个 .lean 文件、模块名或证明压缩包/目录（支持 -j 并行模块重放）
+python goldbach_cli.py leck check lean/Conjectures/Cuts/Task<24hex>.lean --project ./lean -j 4
+python goldbach_cli.py leck check ./proof.tar.gz --project ./lean --gap L-goldbach-cut-<24hex>
+
+# 可通过环境变量自定义缓存目录、镜像地址或本地二进制：
+# GOLDBACH_LECK_DIR / GOLDBACH_LECK_RELEASE_URL / GOLDBACH_LECK_VERSION / GOLDBACH_LECK_BIN
+```
 
 ## 3. Desk 经典命令
 
