@@ -477,6 +477,7 @@ def submit_gap_archive(args: Any) -> int:
         raise SystemExit(f"Upload failed ({err.code}): {err.read(8192).decode('utf-8', 'replace')}") from None
 
     kind_flag = f" --kind {kind}" if kind != "prove" else ""
+    problem_flag = f" --problem {problem}" if problem != "goldbach" else ""
     print(json.dumps({
         "submitted": True,
         "gap": gap_id,
@@ -485,6 +486,6 @@ def submit_gap_archive(args: Any) -> int:
         "points_locked": receipt.get("points"),
         "compile_profile": compile_profile,
         "upload": upload_res,
-        "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id}{kind_flag} --status",
+        "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id}{kind_flag}{problem_flag} --status",
     }, indent=2, ensure_ascii=False))
     return 0

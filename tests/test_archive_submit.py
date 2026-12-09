@@ -218,6 +218,44 @@ class ArchiveSubmitTests(unittest.TestCase):
                     entrypoint.main()
             self.assertIn("refute target mismatch", str(ctx.exception))
 
+    def test_submit_gap_status_command_preserves_desk(self) -> None:
+        gap_id = "L-erdos-sample"
+        module = "Conjectures.Erdos.Sample"
+        entry = "lean/Conjectures/Erdos/Sample.lean"
+        statement = "True"
+        gap = {"id": gap_id, "module": module, "file": entry, "statement": statement}
+        files = {entry: f"import Mathlib\ntheorem {module} : {statement} := trivial\n".encode()}
+        receipt = {
+            "submission_id": 1,
+            "upload_url": "https://example.invalid/upload",
+            "upload_ticket": "test-ticket",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "bundle.zip"
+            _make_zip(archive, files)
+            output = io.StringIO()
+            with (
+                patch("goldbach_cli.archive_submit._http_json", return_value=(200, {"gap": gap})),
+                patch("goldbach_cli.archive_submit.ensure_contributor_pass", return_value="test-pass"),
+                patch("goldbach_cli.archive_submit.desk", side_effect=[{"gap": gap}, receipt]),
+                patch("goldbach_cli.archive_submit.urllib.request.build_opener") as build_opener,
+                patch(
+                    "sys.argv",
+                    ["goldbach_cli.py", "submit-gap", str(archive), "--gap", gap_id,
+                     "--problem", "erdos", "--handle", "test-user"],
+                ),
+                redirect_stdout(output),
+            ):
+                upload = build_opener.return_value.open.return_value.__enter__.return_value
+                upload.read.return_value = b'{}'
+                entrypoint.main()
+
+            result = json.loads(output.getvalue())
+            self.assertEqual(
+                result["status_cmd"],
+                f"python goldbach_cli.py submit-gap {archive} --gap {gap_id} --problem erdos --status",
+            )
+
     def test_lean_guard_allows_multi_file_refute_and_rejects_cut(self) -> None:
         module = "Conjectures.Cuts.Refute0123456789abcdef01234567"
         entry = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567.lean"
