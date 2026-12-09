@@ -139,7 +139,7 @@ def main():
         "--compile-profile",
         default="auto",
         choices=COMPILE_PROFILES,
-        help="CI compile concurrency ceiling (default: auto, starts at 8j2t; still falls back to 1j1t on OOM)",
+        help="CI compile concurrency ceiling (default: auto, 4j2t on standard / 8j2t on GRH; falls back to 1j1t on OOM)",
     )
     submission.add_argument("--force-model", action="store_true", help="bypass local --model format lint checks")
     submission.add_argument("--gist", help=argparse.SUPPRESS)
@@ -172,7 +172,7 @@ def main():
         "--compile-profile",
         default="auto",
         choices=COMPILE_PROFILES,
-        help="CI compile concurrency ceiling (default: auto, starts at 8j2t; still falls back to 1j1t on OOM)",
+        help="CI compile concurrency ceiling (default: auto, 4j2t on standard / 8j2t on GRH; falls back to 1j1t on OOM)",
     )
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")
