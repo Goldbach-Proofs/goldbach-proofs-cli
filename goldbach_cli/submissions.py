@@ -227,9 +227,19 @@ def open_pr(state):
                         "--title", title, "--body-file", str(path)], check=True)
 
 
-def submit_private(path, state, agent, *, gist=None, challenge_token=None, expires_at=None, compile_profile="auto"):
+def submit_private(
+    path,
+    state,
+    agent,
+    *,
+    gist=None,
+    challenge_token=None,
+    expires_at=None,
+    compile_profile="auto",
+    replace=False,
+):
     problem = state.get("problem", "goldbach")
-    status_command = "python tools/goldbach.py status"
+    status_command = "python goldbach_cli.py status"
     if state.get("direct"):
         status_command += f" --gap {state['gap']['id']} --kind {state['kind']} --problem {problem}"
     if current_branch() != state["branch"]:
@@ -252,11 +262,18 @@ def submit_private(path, state, agent, *, gist=None, challenge_token=None, expir
     else:
         source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
 
-    if state.get("submitted_head") == head and state.get("agent") != agent:
-        raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values.")
     existing_req = state.get("requested")
-    if (isinstance(existing_req, dict) and existing_req.get("pr") == 0
-            and existing_req.get("head") == head and existing_req.get("uploaded") is True):
+    profile_changed = state.get("compile_profile", "auto") != (compile_profile or "auto")
+    wants_replace = bool(replace) or profile_changed or bool(state.get("cancelled"))
+    if state.get("submitted_head") == head and state.get("agent") != agent and not wants_replace:
+        raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values (or pass --replace).")
+    if (
+        isinstance(existing_req, dict)
+        and existing_req.get("pr") == 0
+        and existing_req.get("head") == head
+        and existing_req.get("uploaded") is True
+        and not wants_replace
+    ):
         print(f"Confidential verification already requested (submission {existing_req['submission_id'][:12]}).")
         print("Check progress with: " + status_command)
         return
@@ -267,6 +284,12 @@ def submit_private(path, state, agent, *, gist=None, challenge_token=None, expir
             problem, state["handle"],
             gist=gist, challenge_token=challenge_token, expires_at=expires_at,
         )
+
+    if state.get("direct") and (wants_replace or (isinstance(existing_req, dict) and existing_req.get("uploaded") is True)):
+        # Rotate to a fresh direct token so Desk issues a new submission and atomically supersedes the prior run on upload.
+        state["token"] = secrets.token_urlsafe(32)
+        state.pop("cancelled", None)
+        save(path, state)
 
     with tempfile.TemporaryDirectory(prefix="goldbach-bundle-") as temp_dir:
         temp_root = Path(temp_dir)
@@ -300,44 +323,65 @@ def submit_private(path, state, agent, *, gist=None, challenge_token=None, expir
             )
         except DeskRefusal as refusal:
             prev_sub = (state.get("requested") or {}).get("submission_id")
-            if state.get("direct") or refusal.reason != "lease_completed" or not prev_sub:
-                raise
-            retry_token = state.get("pending_token")
-            if not isinstance(retry_token, str) or not LEASE_TOKEN.fullmatch(retry_token):
-                retry_token = secrets.token_urlsafe(32)
-                state["pending_token"] = retry_token
+            if state.get("direct"):
+                if refusal.reason not in ("submission_key_conflict", "lease_completed", "lease_released", "lease_expired"):
+                    raise
+                state["token"] = secrets.token_urlsafe(32)
+                state.pop("cancelled", None)
                 save(path, state)
-            claim_req = {
-                "handle": state["handle"],
-                "gap": state["gap"]["id"],
-                "kind": state.get("kind", "prove"),
-                "token": retry_token,
-            }
-            if state.get("kind", "prove") != "prove":
-                claim_req["retry_head"] = prev_sub
-            try:
-                current = desk("claim", claim_req, problem=problem, auth_pass=auth_pass)
-            except DeskRefusal as claim_err:
-                if 400 <= claim_err.status < 500:
+                receipt = desk("submit-direct", body, state["token"], problem=problem, auth_pass=auth_pass)
+            else:
+                if refusal.reason == "lease_already_submitted" and (replace or head != state.get("submitted_head") or profile_changed):
+                    desk(
+                        "cancel",
+                        {"gap": state["gap"]["id"], "reason": "superseded"},
+                        state["token"],
+                        problem=problem,
+                        auth_pass=auth_pass,
+                    )
+                elif refusal.reason != "lease_completed" or not prev_sub:
+                    raise
+                retry_token = state.get("pending_token")
+                if not isinstance(retry_token, str) or not LEASE_TOKEN.fullmatch(retry_token):
+                    retry_token = secrets.token_urlsafe(32)
+                    state["pending_token"] = retry_token
+                    save(path, state)
+                claim_req = {
+                    "handle": state["handle"],
+                    "gap": state["gap"]["id"],
+                    "kind": state.get("kind", "prove"),
+                    "token": retry_token,
+                }
+                if state.get("kind", "prove") != "prove" and prev_sub:
+                    claim_req["retry_head"] = prev_sub
+                try:
+                    current = desk("claim", claim_req, problem=problem, auth_pass=auth_pass)
+                except DeskRefusal as claim_err:
+                    if 400 <= claim_err.status < 500:
+                        state.pop("pending_token", None)
+                        save(path, state)
+                    raise
+                token = current["lease"]["token"]
+                if any(current["gap"].get(k) != state["gap"].get(k) for k in ("id", "module", "file", "statement", "imports")):
+                    desk("release", {"reason": "superseded"}, token, problem=problem)
                     state.pop("pending_token", None)
                     save(path, state)
-                raise
-            token = current["lease"]["token"]
-            if any(current["gap"].get(k) != state["gap"].get(k) for k in ("id", "module", "file", "statement", "imports")):
-                desk("release", {"reason": "superseded"}, token, problem=problem)
+                    raise SystemExit("The published lemma changed. Start again from the current default branch.")
                 state.pop("pending_token", None)
+                state.pop("cancelled", None)
+                state["token"] = token
+                record_user_lease(token, handle=state["handle"], problem=problem, gap=state["gap"]["id"], kind=state.get("kind", "prove"))
                 save(path, state)
-                raise SystemExit("The published lemma changed. Start again from the current default branch.")
-            state.pop("pending_token", None)
-            state["token"] = token
-            record_user_lease(token, handle=state["handle"], problem=problem, gap=state["gap"]["id"], kind=state.get("kind", "prove"))
-            save(path, state)
-            receipt = desk("submit", body, token, problem=problem, auth_pass=auth_pass)
+                receipt = desk("submit", body, token, problem=problem, auth_pass=auth_pass)
 
         submission_id = receipt["submission_id"]
-        state.update(submitted_head=head, agent=agent, requested={
-            "pr": 0, "submission_id": submission_id, "head": head, "uploaded": False,
-        })
+        state.update(
+            submitted_head=head,
+            agent=agent,
+            compile_profile=compile_profile or "auto",
+            requested={"pr": 0, "submission_id": submission_id, "head": head, "uploaded": False},
+        )
+        state.pop("cancelled", None)
         save(path, state)
 
         if receipt.get("already_received"):
@@ -518,3 +562,28 @@ def submit(path, state, number, agent=None):
     state["requested"] = {"pr": number, "head": head}
     save(path, state)
     print(f"Requested authoritative verification for PR {number} ({head[:12]}).")
+
+
+def cancel_submission(path, state, *, gist=None, challenge_token=None, expires_at=None, reason="abandoned"):
+    """Explicitly cancel an in-flight Desk/CI verification for the current checkout receipt or lease."""
+    problem = state.get("problem", "goldbach")
+    auth_pass = None
+    if state.get("direct") or not os.environ.get("GOLDBACH_FLEET_FILE"):
+        auth_pass = ensure_contributor_pass(
+            problem,
+            state["handle"],
+            gist=gist,
+            challenge_token=challenge_token,
+            expires_at=expires_at,
+        )
+    response = desk(
+        "cancel",
+        {"gap": state["gap"]["id"], "reason": reason},
+        state["token"],
+        problem=problem,
+        auth_pass=auth_pass,
+    )
+    state["cancelled"] = True
+    save(path, state)
+    print(json.dumps(response, indent=2, ensure_ascii=False))
+    return response

@@ -189,7 +189,7 @@ def direct_receipt_path(git_dir, args):
     path = git_dir / f"goldbach-direct-{key}.json"
     if path.is_file():
         return path
-    if args.action == "status":
+    if args.action in ("status", "cancel"):
         raise SystemExit("No direct submission receipt for this task at the current commit.")
     base = command("git", "merge-base", "HEAD", "origin/main")
     cut_id = None

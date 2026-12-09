@@ -40,6 +40,13 @@ python goldbach_cli.py submit-gap ./refute.tar.gz --gap "<GAP_ID>" --kind refute
 python goldbach_cli.py submit-gap ./proof.tar.gz --status
 python goldbach_cli.py submit-gap ./refute.tar.gz --gap "<GAP_ID>" --kind refute --status
 
+# 4b. 在飞热覆盖 / 改并发档重交 / 主动取消旧任务（仅作用于本人同题旧任务，不影响他人）
+# 改完代码或换 --compile-profile 后直接再跑 submit-gap 即可自动轮换 token 并打断旧任务；同包强行重交可加 --replace
+python goldbach_cli.py submit-gap ./proof.tar.gz --compile-profile 2j1t --replace \
+  --model "<MODEL_ID>" --harness "<HARNESS_NAME>" --harness-version "<VER>"
+# 仅主动撤回在飞核验而不重交：
+python goldbach_cli.py submit-gap ./proof.tar.gz --cancel
+
 # 5. 如持有 v3 gb_... Token，也可直传 v3 控制面（同样支持 --kind refute）
 python goldbach_cli.py submit-gap ./proof.tar.gz --v3-token "$GB_TOKEN" --model "<MODEL_ID>" --harness "<HARNESS_NAME>"
 ```
@@ -68,8 +75,9 @@ python goldbach_cli.py leck check ./proof.tar.gz --project ./lean --gap L-goldba
 - `python goldbach_cli.py tasks --problem goldbach --ready-only --limit 20`：列出可认领任务
 - `python goldbach_cli.py prepare <GAP_ID>`：获取冻结命题与 Lean 模板
 - `python goldbach_cli.py claim <GAP_ID>` / `report <GAP_ID>` / `release`
-- `python goldbach_cli.py submit --gap <GAP_ID> --model <MODEL> --harness <HARNESS>`
+- `python goldbach_cli.py submit --gap <GAP_ID> --model <MODEL> --harness <HARNESS> [--compile-profile ...] [--replace]`
 - `python goldbach_cli.py status --gap <GAP_ID> --wait`
+- `python goldbach_cli.py cancel --gap <GAP_ID>`（主动取消本人在飞核验）
 - `python goldbach_cli.py models --provider <PROVIDER>`
 - `python goldbach_cli.py review <TARGET> --body "..."` / `reviews <TARGET>`
 
