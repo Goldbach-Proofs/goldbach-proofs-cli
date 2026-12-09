@@ -19,6 +19,7 @@ import urllib.error
 from pathlib import Path
 
 from .config import (
+    COMPILE_PROFILES,
     GAP_ID,
     HARNESS_NAMES,
     LEASE_TOKEN,
@@ -134,6 +135,12 @@ def main():
     submission.add_argument("--harness", required=True,
                             choices=HARNESS_NAMES)
     submission.add_argument("--harness-version", default="unknown", help="tool version, when known")
+    submission.add_argument(
+        "--compile-profile",
+        default="auto",
+        choices=COMPILE_PROFILES,
+        help="CI compile concurrency ceiling (default: auto, starts at 8j2t; still falls back to 1j1t on OOM)",
+    )
     submission.add_argument("--force-model", action="store_true", help="bypass local --model format lint checks")
     submission.add_argument("--gist", help=argparse.SUPPRESS)
     submission.add_argument("--challenge", help=argparse.SUPPRESS)
@@ -161,6 +168,12 @@ def main():
     submit_gap.add_argument("--model", default="unknown", help="Canonical model ID (e.g. gpt-6.2-sol)")
     submit_gap.add_argument("--harness", default="unknown", help="Harness name (e.g. github-copilot-cli)")
     submit_gap.add_argument("--harness-version", default="unknown")
+    submit_gap.add_argument(
+        "--compile-profile",
+        default="auto",
+        choices=COMPILE_PROFILES,
+        help="CI compile concurrency ceiling (default: auto, starts at 8j2t; still falls back to 1j1t on OOM)",
+    )
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")
     submit_gap.add_argument("--status", action="store_true", help="Poll status of saved Desk direct submission")
@@ -392,6 +405,7 @@ def main():
                 gist=args.gist,
                 challenge_token=args.challenge,
                 expires_at=args.expires,
+                compile_profile=args.compile_profile,
             )
         else:
             submit(path, state, args.pr, agent)

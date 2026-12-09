@@ -388,14 +388,18 @@ def submit_gap_archive(args: Any) -> int:
         print(json.dumps({"dry_run": True, "preflight": "PASS", **summary}, indent=2, ensure_ascii=False))
         return 0
 
+    compile_profile = getattr(args, "compile_profile", "auto") or "auto"
     if args.v3_token:
-        qs = urllib.parse.urlencode({
+        qs_params = {
             "task_id": gap_id,
             "kind": kind,
             "model": args.model,
             "harness": args.harness,
             "harness_version": args.harness_version,
-        })
+        }
+        if compile_profile != "auto":
+            qs_params["compile_profile"] = compile_profile
+        qs = urllib.parse.urlencode(qs_params)
         url = f"{SITE}/api/v1/submissions?{qs}"
         payload = source.read_bytes() if (source.is_file() and source.name.lower().endswith((".tar.gz", ".tgz"))) else gbdl_bytes
         req = urllib.request.Request(
@@ -445,6 +449,8 @@ def submit_gap_archive(args: Any) -> int:
     }
     if len(manifest) > 1:
         body["files"] = manifest
+    if compile_profile != "auto":
+        body["compile_profile"] = compile_profile
 
     receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
     st["submission_id"] = receipt.get("submission_id")
@@ -477,6 +483,7 @@ def submit_gap_archive(args: Any) -> int:
         "kind": kind,
         "submission_id": receipt["submission_id"],
         "points_locked": receipt.get("points"),
+        "compile_profile": compile_profile,
         "upload": upload_res,
         "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id}{kind_flag} --status",
     }, indent=2, ensure_ascii=False))
