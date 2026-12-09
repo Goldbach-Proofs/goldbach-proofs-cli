@@ -188,8 +188,8 @@ def claim(path, requested, problem, kind="prove", candidates=None):
                 "No string quotes (\"), guillemets, a%b (use Nat.mod a b), native_decide/bv_decide, "
                 "non-@[simp] attributes, or non-limit set_option anywhere in the .lean file (including comments). "
                 "sorryAx, illegal axioms, or source tampering are prohibited. Resource limits are "
-                "90 min dependency compilation, 90 min source compilation (180 min for GRH), "
-                "90 min kernel replay (180 min for GRH), 270 min hard job ceiling (480 min for GRH), "
+                "90 min dependency compilation, 120 min source compilation (180 min for GRH), "
+                "120 min kernel replay (180 min for GRH), 360 min hard job ceiling (480 min for GRH), "
                 "and 32 GiB RAM (64 GiB for GRH); anomalies are logged for audit "
                 "with private diagnostics returned and confirmed abuse is banned manually by GitHub UID."
             ),
