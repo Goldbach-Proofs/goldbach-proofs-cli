@@ -169,8 +169,14 @@ class Client:
 
 def build_client(args: argparse.Namespace) -> Client:
     cfg = load_config()
-    url = getattr(args, "url", None) or os.environ.get("GB_URL") or cfg.get("url") or DEFAULT_URL
-    token = getattr(args, "token", None) or os.environ.get("GB_TOKEN") or cfg.get("token") or ""
+    saved_url = cfg.get("url") or DEFAULT_URL
+    url = getattr(args, "url", None) or os.environ.get("GB_URL") or saved_url
+    token = getattr(args, "token", None) or os.environ.get("GB_TOKEN") or ""
+    if not token and cfg.get("token"):
+        if url.rstrip("/") == saved_url.rstrip("/"):
+            token = cfg["token"]
+        else:
+            print(f"Saved token is for {saved_url}; run login for {url} or pass --token.", file=sys.stderr)
     sock = getattr(args, "unix_socket", None) or os.environ.get("GB_UNIX_SOCKET") or cfg.get("unix_socket") or ""
     return Client(url, token=token, unix_socket=sock)
 
@@ -187,7 +193,15 @@ def collect_submission_files(source_path: Path, entry_file: str) -> dict[str, by
     entry_stem = Path(entry_file).stem
     entry_prefix = entry_file[:-len(".lean")] + "/"
 
-    lean_files = sorted(f for f in p.rglob("*.lean") if f.is_file())
+    def check_path(f: Path) -> None:
+        if f.is_symlink() or not f.resolve().is_relative_to(p):
+            raise SystemExit(f"Symlink or path outside source directory: {f}")
+
+    lean_files = []
+    for f in sorted(p.rglob("*.lean")):
+        check_path(f)
+        if f.is_file():
+            lean_files.append(f)
     if not lean_files:
         raise SystemExit(f"No .lean files found under {source_path}")
 
@@ -205,10 +219,12 @@ def collect_submission_files(source_path: Path, entry_file: str) -> dict[str, by
     else:
         exact = p / entry_file
         if exact.is_file():
+            check_path(exact)
             files[entry_file] = exact.read_bytes()
             helper_dir = exact.with_suffix("")
             if helper_dir.is_dir():
                 for f in sorted(helper_dir.rglob("*.lean")):
+                    check_path(f)
                     if f.is_file():
                         files[f.relative_to(p).as_posix()] = f.read_bytes()
         else:
