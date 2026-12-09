@@ -254,6 +254,112 @@ class ArchiveSubmitTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 lean_guard.read_submission_sources(repo, base, head, gap, "cut")
 
+    def test_submit_gap_inflight_resubmit_rotates_token_and_supports_cancel(self) -> None:
+        from goldbach_cli.http_auth import DeskRefusal
+
+        gap_id = "L-goldbach-cut-43eedbd602c52072bc2f63c4"
+        module = "Conjectures.Cuts.Task43eedbd602c52072bc2f63c4"
+        entry = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4.lean"
+        stmt = "1 + 1 = 2"
+
+        class _FakeResp:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _FakeOpener:
+            def open(self, req, timeout=300):
+                return _FakeResp({"received": True, "job_id": "job_new", "superseded": ["sub_old"]})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tgz = Path(tmp) / "proof.tar.gz"
+            _make_tar_gz(
+                tgz,
+                {entry: f"import Mathlib\ntheorem {module} : {stmt} := rfl\n".encode("utf-8")},
+            )
+            seen_tokens: list[str] = []
+            cancel_calls: list[tuple[str, dict]] = []
+            sub_counter = {"n": 0}
+
+            def fake_desk(action, body, token=None, problem="goldbach", auth_pass=None):
+                if action == "prepare-task":
+                    return {"gap": {"id": gap_id, "module": module, "file": entry, "statement": stmt}}
+                if action == "submit-direct":
+                    if token == "legacy-conflict-token-0000000000000000000000":
+                        raise DeskRefusal("submit-direct", 409, "submission_key_conflict")
+                    seen_tokens.append(token)
+                    sub_counter["n"] += 1
+                    return {
+                        "submitted": True,
+                        "submission_id": f"sub_{sub_counter['n']}",
+                        "points": 100,
+                        "upload_url": "https://example.invalid/api/v1/desk-upload",
+                        "upload_ticket": "tkt",
+                    }
+                if action == "cancel":
+                    cancel_calls.append((token, body))
+                    return {"cancelled": True, "gap": gap_id, "submission_id": f"sub_{sub_counter['n']}"}
+                raise AssertionError(f"unexpected desk action {action}")
+
+            with (
+                patch("goldbach_cli.archive_submit._http_json", return_value=(200, {"gap": {"id": gap_id, "statement": stmt, "claims_closed": False}})),
+                patch("goldbach_cli.archive_submit._resolve_handle", return_value="alice"),
+                patch("goldbach_cli.archive_submit.ensure_contributor_pass", return_value="u1.1.alice.9999999999." + "0" * 64),
+                patch("goldbach_cli.archive_submit.desk", side_effect=fake_desk),
+                patch("goldbach_cli.archive_submit.urllib.request.build_opener", return_value=_FakeOpener()),
+            ):
+                # 1. Legacy state file hitting 409 submission_key_conflict auto-rotates token and succeeds
+                state_file = Path(tmp) / f".submit-state-{gap_id}.json"
+                state_file.write_text(
+                    json.dumps({"token": "legacy-conflict-token-0000000000000000000000", "submission_id": "sub_legacy"}),
+                    encoding="utf-8",
+                )
+                buf1 = io.StringIO()
+                with (
+                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "8j2t"]),
+                    redirect_stdout(buf1),
+                ):
+                    entrypoint.main()
+                out1 = json.loads(buf1.getvalue())
+                self.assertTrue(out1["submitted"])
+                self.assertEqual(out1["submission_id"], "sub_1")
+                self.assertEqual(out1["replaced_submission_id"], "sub_legacy")
+                self.assertEqual(len(seen_tokens), 1)
+
+                # 2. Same proof archive, switching --compile-profile to 2j1t auto-rotates token without needing --replace
+                buf2 = io.StringIO()
+                with (
+                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "2j1t"]),
+                    redirect_stdout(buf2),
+                ):
+                    entrypoint.main()
+                out2 = json.loads(buf2.getvalue())
+                self.assertEqual(out2["submission_id"], "sub_2")
+                self.assertEqual(out2["replaced_submission_id"], "sub_1")
+                self.assertEqual(len(seen_tokens), 2)
+                self.assertNotEqual(seen_tokens[0], seen_tokens[1])
+
+                # 3. Explicit --cancel cancels the latest active submission token
+                buf3 = io.StringIO()
+                with (
+                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--cancel"]),
+                    redirect_stdout(buf3),
+                ):
+                    entrypoint.main()
+                out3 = json.loads(buf3.getvalue())
+                self.assertTrue(out3["cancelled"])
+                self.assertEqual(len(cancel_calls), 1)
+                self.assertEqual(cancel_calls[0][0], seen_tokens[1])
+                self.assertEqual(cancel_calls[0][1]["gap"], gap_id)
+
 
 if __name__ == "__main__":
     unittest.main()

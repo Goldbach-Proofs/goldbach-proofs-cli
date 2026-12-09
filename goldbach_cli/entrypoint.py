@@ -42,6 +42,7 @@ from .catalogue import (
 )
 from .review import parse_review_target, read_reviews, review
 from .submissions import (
+    cancel_submission,
     claim,
     open_pr,
     show_status,
@@ -108,6 +109,11 @@ def main():
     status_cmd = modes.add_parser("status", help="inspect confidential verification status and diagnostics for the current lease")
     status_cmd.add_argument("--json", action="store_true", help="print machine-readable JSON")
     status_cmd.add_argument("--wait", action="store_true", help="poll until verification reaches a terminal state")
+    cancel_cmd = modes.add_parser("cancel", help="cancel your own in-flight Desk/CI verification before a final verdict")
+    cancel_cmd.add_argument("--reason", choices=("abandoned", "superseded"), default="abandoned", help="cancel reason (default: abandoned)")
+    cancel_cmd.add_argument("--gist", help=argparse.SUPPRESS)
+    cancel_cmd.add_argument("--challenge", help=argparse.SUPPRESS)
+    cancel_cmd.add_argument("--expires", type=int, help=argparse.SUPPRESS)
     release = modes.add_parser("release", help="return an unfinished lemma")
     release.add_argument("reason", nargs="?", default="abandoned")
     release.add_argument("--recover", action="store_true",
@@ -139,13 +145,18 @@ def main():
         "--compile-profile",
         default="auto",
         choices=COMPILE_PROFILES,
-        help="CI compile concurrency ceiling (default: auto, 4j2t on standard / 8j2t on GRH; falls back to 1j1t on OOM)",
+        help="CI compile concurrency ceiling (default: auto, starting at 8j2t on GRH 16C; falls back to 1j1t on OOM)",
+    )
+    submission.add_argument(
+        "--replace",
+        action="store_true",
+        help="force-resubmit and supersede/cancel your own in-flight submission on the same task (e.g. to switch --compile-profile)",
     )
     submission.add_argument("--force-model", action="store_true", help="bypass local --model format lint checks")
     submission.add_argument("--gist", help=argparse.SUPPRESS)
     submission.add_argument("--challenge", help=argparse.SUPPRESS)
     submission.add_argument("--expires", type=int, help=argparse.SUPPRESS)
-    for sub in (submission, status_cmd):
+    for sub in (submission, status_cmd, cancel_cmd):
         sub.add_argument("--gap", help="direct submission task ID")
         sub.add_argument("--kind", choices=("prove", "refute", "cut"), default="prove")
         sub.add_argument("--problem", help="direct submission desk slug")
@@ -172,11 +183,13 @@ def main():
         "--compile-profile",
         default="auto",
         choices=COMPILE_PROFILES,
-        help="CI compile concurrency ceiling (default: auto, 4j2t on standard / 8j2t on GRH; falls back to 1j1t on OOM)",
+        help="CI compile concurrency ceiling (default: auto, starting at 8j2t on GRH 16C; falls back to 1j1t on OOM)",
     )
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")
     submit_gap.add_argument("--status", action="store_true", help="Poll status of saved Desk direct submission")
+    submit_gap.add_argument("--cancel", action="store_true", help="Cancel your own in-flight Desk/CI verification for the saved submission")
+    submit_gap.add_argument("--replace", action="store_true", help="Force a fresh submission that supersedes/cancels your own in-flight run on this task")
     submit_gap.add_argument("--leck", action="store_true", help="Run local Leck Lean 4 kernel replay & axiom check (auto-downloads prebuilt leck binary)")
     submit_gap.add_argument("--project", type=Path, help="Lean Lake project directory (containing lakefile.toml) for --leck")
     submit_gap.add_argument("--leck-jobs", type=int, default=1, help="Parallel module replay lanes for --leck (default: 1)")
@@ -230,7 +243,7 @@ def main():
         if rc:
             raise SystemExit(rc)
         return
-    direct = args.action in ("submit", "status") and args.gap is not None
+    direct = args.action in ("submit", "status", "cancel") and args.gap is not None
     if direct or args.action in ("prepare", "report", "renew-report"):
         ident = getattr(args, "gap", None)
         if ident is not None and not GAP_ID.fullmatch(ident):
@@ -379,6 +392,15 @@ def main():
         open_pr(state)
     elif args.action == "status":
         show_status(state, as_json=args.json, wait=args.wait)
+    elif args.action == "cancel":
+        cancel_submission(
+            path,
+            state,
+            gist=args.gist,
+            challenge_token=args.challenge,
+            expires_at=args.expires,
+            reason=args.reason,
+        )
     elif args.action == "beat":
         response = desk("beat", {}, state["token"], problem=state.get("problem", "goldbach"))
         lease = response.get("lease", response)
@@ -406,6 +428,7 @@ def main():
                 challenge_token=args.challenge,
                 expires_at=args.expires,
                 compile_profile=args.compile_profile,
+                replace=args.replace,
             )
         else:
             submit(path, state, args.pr, agent)
