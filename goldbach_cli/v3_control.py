@@ -248,7 +248,7 @@ def local_preflight(
     max_bundle = int(policy_doc.get("max_bundle_bytes", 16 * 1024 * 1024))
     max_files = int(policy_doc.get("max_bundle_files", 128))
     max_subdir_depth = int(policy_doc.get("max_subdir_depth", 3))
-    max_closure = int(policy_doc.get("max_outside_closure", 128))
+    max_closure = int(policy_doc.get("max_outside_closure", 1024))
     prefixes = tuple(
         policy_doc.get("always_allowed_import_prefixes")
         or ("Mathlib", "Main", "Statements", "Lib.", "New.", "ResearchSupport.Defs")

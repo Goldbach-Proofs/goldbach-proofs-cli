@@ -51,7 +51,7 @@ python goldbach_cli.py submit-gap ./proof.tar.gz --cancel
 python goldbach_cli.py submit-gap ./proof.tar.gz --v3-token "$GB_TOKEN" --model "<MODEL_ID>" --harness "<HARNESS_NAME>"
 ```
 
-压缩包/目录内路径需符合 `lean/Conjectures/<Problem>/<Entry>.lean`（及 `<Entry>/**/*.lean`，单文件 ≤ 128 KiB、最多 128 文件、总计 ≤ 16 MiB、子目录 ≤ 3 层，外部社区依赖闭包 ≤ 128）。正向证明入口为 `Conjectures.Cuts.Task<24hex>` 时可自动推导 `--gap L-<problem>-cut-<24hex>`；反驳任务请先执行 `prepare <GAP_ID> --kind refute` 获取 `lean/Conjectures/Cuts/Refute<24hex>.lean` 路径并配合 `--gap <GAP_ID> --kind refute` 提交。
+压缩包/目录内路径需符合 `lean/Conjectures/<Problem>/<Entry>.lean`（及 `<Entry>/**/*.lean`，单文件 ≤ 128 KiB、最多 128 文件、总计 ≤ 16 MiB、子目录 ≤ 3 层，外部社区依赖闭包 ≤ 1024）。正向证明入口为 `Conjectures.Cuts.Task<24hex>` 时可自动推导 `--gap L-<problem>-cut-<24hex>`；反驳任务请先执行 `prepare <GAP_ID> --kind refute` 获取 `lean/Conjectures/Cuts/Refute<24hex>.lean` 路径并配合 `--gap <GAP_ID> --kind refute` 提交。
 
 ## 2.5 本地 `leck` 内核重放预检（Linux / Windows / macOS 自动下载二进制）
 
