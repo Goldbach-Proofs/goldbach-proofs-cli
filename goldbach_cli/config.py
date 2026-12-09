@@ -76,6 +76,19 @@ HARNESS_NAMES = (
     'unknown',
 )
 
+COMPILE_PROFILES = (
+    'auto',
+    '8j4t',
+    '8j2t',
+    '8j1t',
+    '4j4t',
+    '4j2t',
+    '4j1t',
+    '2j2t',
+    '2j1t',
+    '1j1t',
+)
+
 
 REPO = "CGandGameEngineLearner/goldbach-proofs"
 

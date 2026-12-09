@@ -227,7 +227,7 @@ def open_pr(state):
                         "--title", title, "--body-file", str(path)], check=True)
 
 
-def submit_private(path, state, agent, *, gist=None, challenge_token=None, expires_at=None):
+def submit_private(path, state, agent, *, gist=None, challenge_token=None, expires_at=None, compile_profile="auto"):
     problem = state.get("problem", "goldbach")
     status_command = "python tools/goldbach.py status"
     if state.get("direct"):
@@ -276,6 +276,8 @@ def submit_private(path, state, agent, *, gist=None, challenge_token=None, expir
             "kproof_sha256": None,
             "agent": agent,
         }
+        if compile_profile and compile_profile != "auto":
+            body["compile_profile"] = compile_profile
         if files:
             body["files"] = files
         if state.get("direct"):
@@ -357,6 +359,7 @@ def submit_private(path, state, agent, *, gist=None, challenge_token=None, expir
         "gap": state["gap"]["id"],
         "submission_id": submission_id,
         "points_locked": receipt.get("points"),
+        "compile_profile": compile_profile or "auto",
         "queue": lane,
         "strikes": receipt.get("strikes", 0),
         "next": status_command,

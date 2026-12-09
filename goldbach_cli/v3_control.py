@@ -507,36 +507,43 @@ def cmd_submit(args: argparse.Namespace) -> None:
                 print(f"  - {e}", file=sys.stderr)
             raise SystemExit(1)
 
+    compile_profile = getattr(args, "compile_profile", "auto") or "auto"
     if len(files) > 1 or sum(len(v) for v in files.values()) > 256 * 1024:
         gz_payload = pack_gbdl_v2(files)
+        params = {
+            "task_id": args.task_id,
+            "kind": args.kind,
+            "model": args.model,
+            "harness": args.harness,
+            "harness_version": args.harness_version,
+        }
+        if compile_profile != "auto":
+            params["compile_profile"] = compile_profile
         res = client.request(
             "POST",
             "/api/v1/submissions",
-            params={
-                "task_id": args.task_id,
-                "kind": args.kind,
-                "model": args.model,
-                "harness": args.harness,
-                "harness_version": args.harness_version,
-            },
+            params=params,
             raw_body=gz_payload,
             content_type="application/gzip",
         )
     else:
+        json_body = {
+            "task_id": args.task_id,
+            "kind": args.kind,
+            "model": args.model,
+            "harness": args.harness,
+            "harness_version": args.harness_version,
+            "files": [
+                {"path": rel, "content": raw.decode("utf-8")}
+                for rel, raw in sorted(files.items())
+            ],
+        }
+        if compile_profile != "auto":
+            json_body["compile_profile"] = compile_profile
         res = client.request(
             "POST",
             "/api/v1/submissions",
-            json_body={
-                "task_id": args.task_id,
-                "kind": args.kind,
-                "model": args.model,
-                "harness": args.harness,
-                "harness_version": args.harness_version,
-                "files": [
-                    {"path": rel, "content": raw.decode("utf-8")}
-                    for rel, raw in sorted(files.items())
-                ],
-            },
+            json_body=json_body,
         )
 
     record_local_submission({"submitted_at": int(time.time()), **res})
@@ -766,7 +773,10 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_sub.add_argument("--kind", default="prove", choices=["prove", "refute", "cut"])
     p_sub.add_argument("--model", default="unknown")
     p_sub.add_argument("--harness", default="custom-agent")
+    from .config import COMPILE_PROFILES
+
     p_sub.add_argument("--harness-version", default="")
+    p_sub.add_argument("--compile-profile", default="auto", choices=COMPILE_PROFILES)
     p_sub.add_argument("--skip-preflight", action="store_true")
     p_sub.add_argument("--wait", action="store_true", help="Wait until verification finishes")
     p_sub.add_argument("--poll-interval", type=float, default=2.0)
