@@ -92,7 +92,10 @@ def main():
                          help="only include DAG-ready tasks whose prerequisites are all proved")
     listing.add_argument("--include-challenges", action="store_true",
                          help="include challenge_only open research problems in the listing")
-    listing.add_argument("--full-statement", action="store_true",
+    listing_view = listing.add_mutually_exclusive_group()
+    listing_view.add_argument("--compact", action="store_true",
+                              help="request a smaller listing with task summaries")
+    listing_view.add_argument("--full-statement", action="store_true",
                          help="include the full Lean statement text instead of a preview")
     catalogue = modes.add_parser("catalogue-status", help="read public proof and assignment status using a cached manifest")
     catalogue.add_argument("--problem", default="goldbach")
@@ -297,6 +300,7 @@ def main():
                 ready_only=args.ready_only,
                 include_challenges=args.include_challenges,
                 full_statement=args.full_statement,
+                compact=args.compact,
             )
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
             parser.exit(1, f"Could not read the {args.problem} task desk: {error}\n")
