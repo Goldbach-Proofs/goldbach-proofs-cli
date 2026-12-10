@@ -102,6 +102,17 @@ python goldbach_cli.py v3 task delete <TASK_ID> --reason "..."
 # 路线管理
 python goldbach_cli.py v3 route add --desk goldbach --id <ROUTE_ID> --title-zh "..." --title-en "..."
 python goldbach_cli.py v3 route delete --desk goldbach --id <ROUTE_ID> --reason "..."
+
+# 研究台上线与管理（复用发题 publish Token 权限）
+python goldbach_cli.py v3 desk list --visibility all
+python goldbach_cli.py v3 desk show <SLUG>
+python goldbach_cli.py v3 desk create --file ./desk.json --dry-run
+python goldbach_cli.py v3 desk launch --file ./desk.json --visibility reserve --wait
+python goldbach_cli.py v3 desk visibility <SLUG> --visibility public --reason "launch"
+python goldbach_cli.py v3 desk verify <SLUG>
+
+# 本地 MCP Server（供 Claude Code / Codex / Antigravity / Cursor 通过 Skill + AI + MCP 直接上研究台）
+python goldbach_cli.py mcp
 ```
 
-也可直接运行独立兼容入口 `python gb_cli.py ...`（或安装后的 `gb ...`），参数与 `goldbach_cli.py v3 ...` 完全一致。
+也可直接运行独立兼容入口 `python gb_cli.py ...`（或安装后的 `gb ...` / `goldbach-mcp`），参数与 `goldbach_cli.py v3 ...` / `goldbach_cli.py mcp` 完全一致。管理员本地 AI 上研究台完整手册见 `../goldbach-desk-launch/SKILL.md`。

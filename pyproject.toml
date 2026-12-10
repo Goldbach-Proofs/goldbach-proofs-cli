@@ -14,6 +14,7 @@ dependencies = []
 [project.scripts]
 goldbach-cli = "goldbach_cli.entrypoint:run"
 gb = "goldbach_cli.v3_control:main"
+goldbach-mcp = "goldbach_cli.mcp_server:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "goldbach_cli.__version__"}
