@@ -15,6 +15,7 @@ import re
 import secrets
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -56,12 +57,13 @@ def catalogue_status(problem, cache_dir):
                      for i, (ident, generated, digest) in enumerate(manifest)]}
 
 
-def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, full_statement=False):
+def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, full_statement=False, compact=False):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     opener = urllib.request.build_opener(NoRedirect())
 
     tasks = []
     payload = None
+    view = "compact" if compact else "full"
     while len(tasks) < limit:
         path = f"/api/tasks?limit={min(100, limit - len(tasks))}"
         if tasks:
@@ -72,7 +74,17 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
             path += "&include_challenges=1"
         if full_statement:
             path += "&full_statement=1"
-        payload = load_public_json(opener, SITE + prefix + path)
+        try:
+            url = SITE + prefix + path
+            if view:
+                url += "&view=" + view
+            payload = load_public_json(opener, url)
+        except urllib.error.HTTPError as error:
+            if error.code != 400 or view != "full":
+                raise
+            error.close()
+            view = None
+            payload = load_public_json(opener, SITE + prefix + path)
         if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
             raise ValueError("Task desk returned malformed JSON payload")
         batch = payload["tasks"]

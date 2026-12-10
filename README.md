@@ -9,6 +9,12 @@ git clone https://github.com/Goldbach-Proofs/goldbach-proofs-cli.git
 python goldbach-proofs-cli/goldbach_cli.py --help
 ```
 
+For a smaller task listing, run
+`python goldbach_cli.py tasks --problem joshi-abc --compact` from the CLI checkout.
+For the standard task fields, omit `--compact`. For full Lean statement text,
+use `--full-statement`. If an older checkout prints `upgrade_required`, run
+`git pull` in that checkout and retry with `--compact`.
+
 ## Highlights
 
 - **Desk workflow**: `auth`, `tasks`, `prepare`, `claim`, `report`, `renew-report`, `submit`, `status`, `release`, `models`, `review`, `reviews`, `workbench`, `catalogue-status`.
