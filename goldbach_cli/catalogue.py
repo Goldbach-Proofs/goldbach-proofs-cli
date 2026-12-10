@@ -60,12 +60,13 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     opener = urllib.request.build_opener(NoRedirect())
 
-    tasks = []
+    tasks_by_id = {}
+    offset = 0
     payload = None
-    while len(tasks) < limit:
-        path = f"/api/tasks?limit={min(100, limit - len(tasks))}"
-        if tasks:
-            path += f"&offset={len(tasks)}"
+    while len(tasks_by_id) < limit:
+        path = f"/api/tasks?limit={min(100, limit - len(tasks_by_id))}"
+        if offset:
+            path += f"&offset={offset}"
         if ready_only:
             path += "&ready_only=1"
         if include_challenges:
@@ -76,11 +77,20 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
         if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
             raise ValueError("Task desk returned malformed JSON payload")
         batch = payload["tasks"]
-        tasks.extend(batch)
+        # Rankings can change between pages. Advance past every row read, but
+        # count each task once and retain its most recently observed details.
+        previous_count = len(tasks_by_id)
+        for task in batch:
+            if not isinstance(task, dict) or not isinstance(task.get("id"), str) or not task["id"]:
+                raise ValueError("Task desk returned a task without an ID")
+            tasks_by_id[task["id"]] = task
+        offset += len(batch)
         available = payload.get("available")
-        if not batch or (isinstance(available, int) and len(tasks) >= available):
+        if not batch or (isinstance(available, int) and offset >= available):
             break
-    return {**(payload or {"problem": problem, "available": 0}), "tasks": tasks}
+        if not isinstance(available, int) and len(tasks_by_id) == previous_count:
+            break
+    return {**(payload or {"problem": problem, "available": 0}), "tasks": list(tasks_by_id.values())}
 
 
 def matching_task(gap, expected, kind, problem):
