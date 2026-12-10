@@ -90,7 +90,10 @@ def read_proof_source(path: Path) -> dict[str, bytes]:
         raise SystemExit(f"Source path does not exist: {path}")
     files: dict[str, bytes] = {}
     if path.is_dir():
+        root = path.resolve()
         for item in sorted(path.rglob("*.lean")):
+            if item.is_symlink() or not item.resolve().is_relative_to(root):
+                raise SystemExit(f"Symlink or path outside source directory: {item}")
             if item.is_file():
                 rel = item.relative_to(path).as_posix()
                 files[rel] = item.read_bytes()

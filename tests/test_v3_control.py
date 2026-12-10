@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +15,37 @@ from goldbach_cli import entrypoint, submissions, v3_control
 
 
 class V3ControlTests(unittest.TestCase):
+    def test_collect_submission_files_rejects_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = root / "folder"
+            folder.mkdir()
+            (folder / "Main.lean").write_bytes(b"import Mathlib\n")
+            outside = root / "Outside.lean"
+            outside.write_bytes(b"import Mathlib\n")
+            link = folder / "Helper.lean"
+            link.symlink_to(outside)
+            with self.assertRaises(SystemExit) as ctx:
+                v3_control.collect_submission_files(folder, "Main.lean")
+            self.assertIn(str(link), str(ctx.exception))
+
+    def test_build_client_scopes_saved_token_to_saved_url(self) -> None:
+        saved_url = "https://saved.example"
+        other_url = "https://other.example"
+        buf = io.StringIO()
+        with (
+            patch("goldbach_cli.v3_control.load_config", return_value={"url": saved_url, "token": "saved"}),
+            patch.dict("os.environ", {}, clear=True),
+            redirect_stderr(buf),
+        ):
+            self.assertEqual(v3_control.build_client(argparse.Namespace(url=other_url)).token, "")
+            self.assertEqual(v3_control.build_client(argparse.Namespace(url=saved_url + "/")).token, "saved")
+            self.assertEqual(v3_control.build_client(argparse.Namespace(url=other_url, token="explicit")).token, "explicit")
+        self.assertEqual(len(buf.getvalue().splitlines()), 1)
+        self.assertIn(saved_url, buf.getvalue())
+        self.assertIn("login", buf.getvalue())
+        self.assertIn("--token", buf.getvalue())
+
     def test_v3_dispatch_task_add_from_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tasks_file = Path(tmp) / "tasks.json"

@@ -32,6 +32,20 @@ def _make_zip(path: Path, files: dict[str, bytes]) -> None:
 
 
 class ArchiveSubmitTests(unittest.TestCase):
+    def test_read_proof_source_rejects_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "folder"
+            folder.mkdir()
+            (folder / "Main.lean").write_bytes(b"import Mathlib\n")
+            outside = root / "Outside.lean"
+            outside.write_bytes(b"import Mathlib\n")
+            link = folder / "Helper.lean"
+            link.symlink_to(outside)
+            with self.assertRaises(SystemExit) as ctx:
+                archive_submit.read_proof_source(folder)
+            self.assertIn(str(link), str(ctx.exception))
+
     def test_read_tar_zip_and_directory_and_infer_gap(self) -> None:
         entry = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4.lean"
         helper = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4/Part1.lean"
