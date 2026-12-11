@@ -38,6 +38,7 @@ from .http_auth import (
     load_cached_contributor_pass,
     record_user_lease,
     release_quietly,
+    resolve_priority_token,
 )
 from .lean_guard import (
     install_pre_push_hook,
@@ -237,6 +238,8 @@ def submit_private(
     expires_at=None,
     compile_profile="auto",
     replace=False,
+    priority_token="",
+    no_priority=False,
 ):
     problem = state.get("problem", "goldbach")
     status_command = "python goldbach_cli.py status"
@@ -392,11 +395,19 @@ def submit_private(
 
         bundle_gz = temp_root / "submission.bundle.gz"
         write_bundle_gzip(bundle_gz, lean_bytes, files=files, sources=sources)
-        upload_private_bundle(receipt["upload_url"], receipt["upload_ticket"], bundle_gz)
+        eff_prio_tok = "" if no_priority else resolve_priority_token(priority_token, target_url=receipt["upload_url"])
+        upload_res = upload_private_bundle(
+            receipt["upload_url"],
+            receipt["upload_ticket"],
+            bundle_gz,
+            priority_token=eff_prio_tok,
+            no_priority=no_priority,
+        )
 
     state["requested"]["uploaded"] = True
     save(path, state)
-    lane = "Goldbach CI"
+    prio_val = int((upload_res or {}).get("priority") or 0)
+    lane = "Goldbach CI (priority)" if prio_val > 0 else "Goldbach CI"
     print(json.dumps({
         "submitted": True,
         "confidential": True,
@@ -404,6 +415,7 @@ def submit_private(
         "submission_id": submission_id,
         "points_locked": receipt.get("points"),
         "compile_profile": compile_profile or "auto",
+        "priority": prio_val,
         "queue": lane,
         "strikes": receipt.get("strikes", 0),
         "next": status_command,

@@ -232,7 +232,7 @@ def write_bundle_gzip(dest_gz, lean_bytes, *, files=(), sources=None):
             gz.write(struct.pack("<I", 0))
 
 
-def upload_private_bundle(upload_url, upload_ticket, bundle_gz_path):
+def upload_private_bundle(upload_url, upload_ticket, bundle_gz_path, *, priority_token="", no_priority=False):
     total_size = bundle_gz_path.stat().st_size
     if total_size > 128 * 1024 * 1024:
         raise SystemExit(
@@ -243,6 +243,10 @@ def upload_private_bundle(upload_url, upload_ticket, bundle_gz_path):
         "Content-Length": str(total_size),
         "X-Goldbach-Upload-Ticket": upload_ticket,
     }
+    if no_priority:
+        headers["X-Goldbach-No-Priority"] = "1"
+    elif priority_token and str(priority_token).strip():
+        headers["X-Goldbach-Token"] = str(priority_token).strip()
     staging_auth = staging_auth_header()
     if staging_auth and isinstance(upload_url, str) and upload_url.startswith(SITE + "/"):
         headers["X-Goldbach-Staging-Auth"] = staging_auth

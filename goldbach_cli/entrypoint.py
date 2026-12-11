@@ -159,6 +159,16 @@ def main():
         action="store_true",
         help="force-resubmit and supersede/cancel your own in-flight submission on the same task (e.g. to switch --compile-profile)",
     )
+    submission.add_argument(
+        "--priority-token",
+        default="",
+        help="optional gb_... publishing/priority token for CI high-priority queue (auto-detected from GOLDBACH_TOKEN/GB_TOKEN/v3 login)",
+    )
+    submission.add_argument(
+        "--no-priority",
+        action="store_true",
+        help="force normal CI queue even when a priority_queue token is configured",
+    )
     submission.add_argument("--force-model", action="store_true", help="bypass local --model format lint checks")
     submission.add_argument("--gist", help=argparse.SUPPRESS)
     submission.add_argument("--challenge", help=argparse.SUPPRESS)
@@ -204,6 +214,16 @@ def main():
         help="CI compile concurrency ceiling (default: auto, starting at 8j2t on GRH 16C; falls back to 1j1t on OOM)",
     )
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
+    submit_gap.add_argument(
+        "--priority-token",
+        default="",
+        help="Optional gb_... publishing/priority token for CI high-priority queue (auto-detected from GOLDBACH_TOKEN/GB_TOKEN/v3 login)",
+    )
+    submit_gap.add_argument(
+        "--no-priority",
+        action="store_true",
+        help="Force normal CI queue even when a priority_queue token is configured",
+    )
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")
     submit_gap.add_argument("--status", action="store_true", help="Poll status of saved Desk direct submission")
     submit_gap.add_argument("--cancel", action="store_true", help="Cancel your own in-flight Desk/CI verification for the saved submission")
@@ -473,6 +493,8 @@ def main():
                 expires_at=args.expires,
                 compile_profile=args.compile_profile,
                 replace=args.replace,
+                priority_token=args.priority_token,
+                no_priority=args.no_priority,
             )
         else:
             submit(path, state, args.pr, agent)

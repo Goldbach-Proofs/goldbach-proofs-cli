@@ -105,6 +105,7 @@ class Client:
         json_body: Any = None,
         raw_body: bytes | None = None,
         content_type: str | None = None,
+        extra_headers: dict[str, str] | None = None,
         timeout: float = 60.0,
     ) -> Any:
         if params:
@@ -114,6 +115,8 @@ class Client:
         headers: dict[str, str] = {"User-Agent": "goldbach-proofs-cli-v3/2.4"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        if extra_headers:
+            headers.update(extra_headers)
         body: bytes | None = raw_body
         if json_body is not None:
             body = json.dumps(json_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -171,7 +174,12 @@ def build_client(args: argparse.Namespace) -> Client:
     cfg = load_config()
     saved_url = cfg.get("url") or DEFAULT_URL
     url = getattr(args, "url", None) or os.environ.get("GB_URL") or saved_url
-    token = getattr(args, "token", None) or os.environ.get("GB_TOKEN") or ""
+    token = (
+        getattr(args, "token", None)
+        or os.environ.get("GOLDBACH_TOKEN")
+        or os.environ.get("GB_TOKEN")
+        or ""
+    )
     if not token and cfg.get("token"):
         if url.rstrip("/") == saved_url.rstrip("/"):
             token = cfg["token"]
@@ -529,6 +537,7 @@ def cmd_submit(args: argparse.Namespace) -> None:
             raise SystemExit(1)
 
     compile_profile = getattr(args, "compile_profile", "auto") or "auto"
+    no_priority = bool(getattr(args, "no_priority", False))
     if len(files) > 1 or sum(len(v) for v in files.values()) > 256 * 1024:
         gz_payload = pack_gbdl_v2(files)
         params = {
@@ -540,12 +549,15 @@ def cmd_submit(args: argparse.Namespace) -> None:
         }
         if compile_profile != "auto":
             params["compile_profile"] = compile_profile
+        if no_priority:
+            params["no_priority"] = "1"
         res = client.request(
             "POST",
             "/api/v1/submissions",
             params=params,
             raw_body=gz_payload,
             content_type="application/gzip",
+            extra_headers={"X-Goldbach-No-Priority": "1"} if no_priority else None,
         )
     else:
         json_body = {
@@ -561,6 +573,8 @@ def cmd_submit(args: argparse.Namespace) -> None:
         }
         if compile_profile != "auto":
             json_body["compile_profile"] = compile_profile
+        if no_priority:
+            json_body["no_priority"] = True
         res = client.request(
             "POST",
             "/api/v1/submissions",
@@ -573,7 +587,8 @@ def cmd_submit(args: argparse.Namespace) -> None:
         return
 
     if not args.json:
-        print(f"Submitted {res['submission_id']} ({res['file_count']} file(s), {res['total_bytes']} bytes) -> waiting...")
+        q_tag = f", queue={res['queue']}" if res.get("queue") else ""
+        print(f"Submitted {res['submission_id']} ({res['file_count']} file(s), {res['total_bytes']} bytes{q_tag}) -> waiting...")
     final = _wait_submission(client, res["submission_id"], poll_interval=args.poll_interval, as_json=args.json)
     if args.json:
         print(json.dumps(final, indent=2, ensure_ascii=False))
@@ -1004,7 +1019,7 @@ def cmd_hard_flag_restore(args: argparse.Namespace) -> None:
 def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=prog, description="Goldbach v3 Control-Plane (/api/v1/*) publishing & admin CLI")
     p.add_argument("--url", help=f"Server URL (default: {DEFAULT_URL} or GB_URL)")
-    p.add_argument("--token", help="Bearer API token (or GB_TOKEN)")
+    p.add_argument("--token", help="Bearer API token (or GB_TOKEN / GOLDBACH_TOKEN)")
     p.add_argument("--unix-socket", help="Direct Unix domain socket path on server host")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -1051,6 +1066,7 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
 
     p_sub.add_argument("--harness-version", default="")
     p_sub.add_argument("--compile-profile", default="auto", choices=COMPILE_PROFILES)
+    p_sub.add_argument("--no-priority", action="store_true", help="Force normal CI queue even if token has priority_queue scope")
     p_sub.add_argument("--skip-preflight", action="store_true")
     p_sub.add_argument("--wait", action="store_true", help="Wait until verification finishes")
     p_sub.add_argument("--poll-interval", type=float, default=2.0)
