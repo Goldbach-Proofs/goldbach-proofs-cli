@@ -602,6 +602,13 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             payload = {"desk": args.desk or "goldbach", "tasks": payload}
         elif args.desk and "desk" not in payload and "problem" not in payload:
             payload["desk"] = args.desk
+        if args.points_base is not None:
+            if isinstance(payload.get("tasks"), list):
+                for item in payload["tasks"]:
+                    if isinstance(item, dict) and "points_base" not in item:
+                        item["points_base"] = args.points_base
+            elif "points_base" not in payload:
+                payload["points_base"] = args.points_base
     else:
         if not (args.desk and args.id and args.statement):
             raise SystemExit("Either --file or (--desk, --id, --statement) is required")
@@ -617,6 +624,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "depends_on": [x.strip() for x in (args.depends_on or "").split(",") if x.strip()],
             "imports": [x.strip() for x in (args.imports or "").split(",") if x.strip()],
             **({"role": args.role} if getattr(args, "role", None) else {}),
+            **({"points_base": args.points_base} if args.points_base is not None else {}),
         }
 
     res = client.request(
@@ -656,6 +664,8 @@ def cmd_task_update(args: argparse.Namespace) -> None:
         patch["role"] = args.role
     if args.source is not None:
         patch["source"] = args.source
+    if args.points_base is not None:
+        patch["points_base"] = args.points_base
     print(json.dumps(client.request("PATCH", f"/api/v1/tasks/{args.task_id}", json_body=patch), indent=2, ensure_ascii=False))
 
 
@@ -703,6 +713,161 @@ def cmd_task_delete(args: argparse.Namespace) -> None:
         json_body={"reason": args.reason or ""},
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def _parse_pipe_material(raw: str) -> dict[str, str]:
+    parts = [p.strip() for p in raw.split("|", 2)]
+    if len(parts) != 3 or not all(parts):
+        raise SystemExit(f"Invalid --material {raw!r}; expected 'ZH|EN|URL'")
+    return {"zh": parts[0], "en": parts[1], "url": parts[2]}
+
+
+def _parse_pipe_route(raw: str) -> dict[str, Any]:
+    parts = [p.strip() for p in raw.split("|")]
+    if len(parts) < 3 or not all(parts[:3]):
+        raise SystemExit(f"Invalid --route {raw!r}; expected 'ID|TITLE_ZH|TITLE_EN[|DESC_ZH|DESC_EN]'")
+    return {
+        "id": parts[0],
+        "title_zh": parts[1],
+        "title_en": parts[2],
+        "description_zh": parts[3] if len(parts) > 3 else "",
+        "description_en": parts[4] if len(parts) > 4 else "",
+        "feeds": [x.strip() for x in parts[5].split(",") if x.strip()] if len(parts) > 5 else [],
+    }
+
+
+def cmd_desk_list(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    params: dict[str, Any] = {}
+    if args.visibility:
+        params["visibility"] = args.visibility
+    if args.include_hidden:
+        params["include_hidden"] = "1"
+    res = client.request("GET", "/api/v1/desks", params=params)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    desks = res.get("desks") or []
+    print(f"Total: {len(desks)} desks")
+    for d in desks:
+        vis = d.get("visibility", "public")
+        origin = d.get("origin", "seed")
+        print(
+            f"  {d['slug']:24s}  [{vis:7s}][{origin:7s}]  "
+            f"open={d.get('open_tasks') or 0} proved={d.get('proved_tasks') or 0}  "
+            f"{d.get('title_zh') or d.get('title_en') or ''}"
+        )
+
+
+def cmd_desk_show(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    res = client.request("GET", f"/api/v1/desks/{args.slug}")
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_desk_create(args: argparse.Namespace) -> None:
+    from .desks import launch_desk_bundle
+
+    client = build_client(args)
+    spec: dict[str, Any] = {}
+    if args.file:
+        spec = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        if not isinstance(spec, dict):
+            raise SystemExit("--file must contain a JSON object")
+    for arg_name, key in (
+        ("slug", "slug"),
+        ("title_zh", "title_zh"),
+        ("title_en", "title_en"),
+        ("question_zh", "question_zh"),
+        ("question_en", "question_en"),
+        ("summary_zh", "summary_zh"),
+        ("summary_en", "summary_en"),
+        ("formula", "formula"),
+        ("background_zh", "background_zh"),
+        ("background_en", "background_en"),
+        ("visibility", "visibility"),
+    ):
+        val = getattr(args, arg_name, None)
+        if val is not None and val != "":
+            spec[key] = val
+    if args.material:
+        spec["materials"] = [*list(spec.get("materials") or []), *(_parse_pipe_material(m) for m in args.material)]
+    if args.route:
+        spec["routes"] = [*list(spec.get("routes") or []), *(_parse_pipe_route(r) for r in args.route)]
+    if args.tasks_file:
+        raw_tasks = json.loads(Path(args.tasks_file).read_text(encoding="utf-8"))
+        task_items = raw_tasks.get("tasks") if isinstance(raw_tasks, dict) else raw_tasks
+        if not isinstance(task_items, list):
+            raise SystemExit("--tasks-file must contain a JSON list or {tasks: [...]}")
+        spec["tasks"] = [*list(spec.get("tasks") or []), *task_items]
+
+    res = launch_desk_bundle(
+        client,
+        spec,
+        dry_run=bool(args.dry_run),
+        skip_lean_check=bool(args.skip_lean_check),
+        wait_tasks=bool(args.wait),
+        verify_live=bool(args.verify),
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    if not res.get("ok"):
+        raise SystemExit(1)
+
+
+def cmd_desk_update(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    patch: dict[str, Any] = {}
+    for arg_name, key in (
+        ("title_zh", "title_zh"),
+        ("title_en", "title_en"),
+        ("question_zh", "question_zh"),
+        ("question_en", "question_en"),
+        ("summary_zh", "summary_zh"),
+        ("summary_en", "summary_en"),
+        ("formula", "formula"),
+        ("background_zh", "background_zh"),
+        ("background_en", "background_en"),
+        ("visibility", "visibility"),
+        ("reason", "reason"),
+    ):
+        val = getattr(args, arg_name, None)
+        if val is not None:
+            patch[key] = val
+    if args.materials_file:
+        patch["materials"] = json.loads(Path(args.materials_file).read_text(encoding="utf-8"))
+    elif args.material:
+        patch["materials"] = [_parse_pipe_material(m) for m in args.material]
+    if not patch:
+        raise SystemExit("Provide at least one field to update")
+    res = client.request("PATCH", f"/api/v1/desks/{args.slug}", json_body=patch)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_desk_visibility(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    res = client.request(
+        "POST",
+        f"/api/v1/desks/{args.slug}/visibility",
+        json_body={"visibility": args.visibility, "reason": args.reason or ""},
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_desk_verify(args: argparse.Namespace) -> None:
+    from .desks import verify_desk_live
+
+    client = build_client(args)
+    res = verify_desk_live(client, args.slug)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    if not res.get("ok"):
+        raise SystemExit(1)
+
+
+def cmd_mcp(args: argparse.Namespace) -> None:
+    from .mcp_server import GoldbachMcpServer
+
+    client = build_client(args)
+    GoldbachMcpServer(client).serve_stdio()
 
 
 def cmd_route_add(args: argparse.Namespace) -> None:
@@ -828,6 +993,11 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tadd.add_argument("--depends-on", default="")
     p_tadd.add_argument("--imports", default="")
     p_tadd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
+    p_tadd.add_argument(
+        "--points-base",
+        type=int,
+        help="Initial points base (default 1; publish up to 500, admin up to 100000; +1 per 3 min)",
+    )
     p_tadd.add_argument("--skip-lean-check", action="store_true")
     p_tadd.add_argument("--dry-run", action="store_true")
     p_tadd.add_argument("--wait", action="store_true")
@@ -842,6 +1012,7 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tupd.add_argument("--depends-on")
     p_tupd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
     p_tupd.add_argument("--source")
+    p_tupd.add_argument("--points-base", type=int, help="Update initial points base on an open task (admin, 1..100000)")
     p_tupd.set_defaults(func=cmd_task_update)
 
     p_tcls = tsub.add_parser("close", help="Close an open task")
@@ -874,6 +1045,71 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tdel.add_argument("task_id")
     p_tdel.add_argument("--reason", default="")
     p_tdel.set_defaults(func=cmd_task_delete)
+
+    p_desk = sub.add_parser("desk", help="Launch, inspect, update, and verify research desks (publish/admin)")
+    dsub = p_desk.add_subparsers(dest="dcmd", required=True)
+
+    p_dlist = dsub.add_parser("list", help="List research desks")
+    p_dlist.add_argument("--visibility", choices=("public", "reserve", "all", "deleted"))
+    p_dlist.add_argument("--include-hidden", action="store_true")
+    p_dlist.add_argument("--json", action="store_true")
+    p_dlist.set_defaults(func=cmd_desk_list)
+
+    p_dshow = dsub.add_parser("show", help="Show full profile and routes for a desk")
+    p_dshow.add_argument("slug")
+    p_dshow.set_defaults(func=cmd_desk_show)
+
+    p_dadd = dsub.add_parser("create", aliases=["launch"], help="Launch a new research desk (reuses publish token)")
+    p_dadd.add_argument("--file", help="JSON desk specification file")
+    p_dadd.add_argument("--slug", default="")
+    p_dadd.add_argument("--title-zh", default="")
+    p_dadd.add_argument("--title-en", default="")
+    p_dadd.add_argument("--question-zh", default="")
+    p_dadd.add_argument("--question-en", default="")
+    p_dadd.add_argument("--summary-zh", default="")
+    p_dadd.add_argument("--summary-en", default="")
+    p_dadd.add_argument("--formula", default="")
+    p_dadd.add_argument("--background-zh", default="")
+    p_dadd.add_argument("--background-en", default="")
+    p_dadd.add_argument("--material", action="append", help="Repeatable 'ZH|EN|URL' reference material")
+    p_dadd.add_argument("--route", action="append", help="Repeatable 'ID|TITLE_ZH|TITLE_EN[|DESC_ZH|DESC_EN[|FEEDS]]'")
+    p_dadd.add_argument("--tasks-file", help="Optional JSON file of initial tasks to publish onto the new desk")
+    p_dadd.add_argument("--visibility", choices=("public", "reserve"))
+    p_dadd.add_argument("--skip-lean-check", action="store_true")
+    p_dadd.add_argument("--dry-run", action="store_true")
+    p_dadd.add_argument("--wait", action="store_true", help="Wait for initial task Lean check jobs to finish")
+    p_dadd.add_argument("--verify", action="store_true", help="Verify live HTML/API endpoints after public launch")
+    p_dadd.set_defaults(func=cmd_desk_create)
+
+    p_dupd = dsub.add_parser("update", help="Update metadata or visibility of a desk")
+    p_dupd.add_argument("slug")
+    p_dupd.add_argument("--title-zh")
+    p_dupd.add_argument("--title-en")
+    p_dupd.add_argument("--question-zh")
+    p_dupd.add_argument("--question-en")
+    p_dupd.add_argument("--summary-zh")
+    p_dupd.add_argument("--summary-en")
+    p_dupd.add_argument("--formula")
+    p_dupd.add_argument("--background-zh")
+    p_dupd.add_argument("--background-en")
+    p_dupd.add_argument("--material", action="append", help="Replace materials with repeatable 'ZH|EN|URL'")
+    p_dupd.add_argument("--materials-file", help="JSON file containing materials list")
+    p_dupd.add_argument("--visibility", choices=("public", "reserve", "deleted"))
+    p_dupd.add_argument("--reason")
+    p_dupd.set_defaults(func=cmd_desk_update)
+
+    p_dvis = dsub.add_parser("visibility", help="Switch desk visibility (public/reserve; deleted requires admin)")
+    p_dvis.add_argument("slug")
+    p_dvis.add_argument("--visibility", required=True, choices=("public", "reserve", "deleted"))
+    p_dvis.add_argument("--reason", default="")
+    p_dvis.set_defaults(func=cmd_desk_visibility)
+
+    p_dver = dsub.add_parser("verify", help="Verify a launched desk's API and live public pages")
+    p_dver.add_argument("slug")
+    p_dver.set_defaults(func=cmd_desk_verify)
+
+    p_mcp = sub.add_parser("mcp", help="Run local stdio MCP server for AI-driven desk launch & task publishing")
+    p_mcp.set_defaults(func=cmd_mcp)
 
     p_rt = sub.add_parser("route", help="Manage routes")
     rsub = p_rt.add_subparsers(dest="rcmd", required=True)

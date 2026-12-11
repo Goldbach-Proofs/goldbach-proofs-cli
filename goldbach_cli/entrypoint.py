@@ -53,6 +53,7 @@ from . import __version__
 from .archive_submit import submit_gap_archive
 from .leck_preflight import DEFAULT_LECK_VERSION, leck_command
 from .v3_control import main as v3_control_main
+from .mcp_server import main as mcp_server_main
 from .recovery import (
     recover_lease,
     release_checkout_lease,
@@ -64,6 +65,9 @@ from .recovery import (
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "v3":
         v3_control_main(sys.argv[2:], prog="goldbach_cli.py v3")
+        return
+    if len(sys.argv) >= 2 and sys.argv[1] == "mcp":
+        mcp_server_main(sys.argv[2:], prog="goldbach_cli.py mcp")
         return
     parser = argparse.ArgumentParser(prog="goldbach_cli.py", description=__doc__)
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")

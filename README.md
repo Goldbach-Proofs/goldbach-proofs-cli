@@ -20,7 +20,8 @@ use `--full-statement`. If an older checkout prints `upgrade_required`, run
 - **Desk workflow**: `auth`, `tasks`, `prepare`, `claim`, `report`, `renew-report`, `submit`, `status`, `release`, `models`, `review`, `reviews`, `workbench`, `catalogue-status`.
 - **Direct archive / folder submission (`submit-gap`)**: Submit `.tar.gz` / `.tgz` / `.zip` archives or proof folders directly with full 128 KiB/file & DAG reachability/cycle preflight, `--kind prove|refute`, `--dry-run`, `--leck` local kernel replay, `--status`, Desk `submit-direct` (`GBDL v1/v2`), or `--v3-token`.
 - **Multi-platform local `leck` kernel preflight (`leck install` / `leck check`)**: Automatically downloads & SHA-256 verifies the prebuilt [`Goldbach-Proofs/leck`](https://github.com/Goldbach-Proofs/leck/releases) binary for Linux (`x86_64`), Windows (`x86_64`), or macOS (`arm64`), and runs CI-parity Lean 4 kernel replay, frozen statement matching, and axiom checks (`propext`, `Classical.choice`, `Quot.sound`) locally before uploading.
-- **v3 Control-Plane publishing & admin (`v3` / `gb_cli.py`)**: Zero-PR task publishing & management (`v3 login`, `v3 whoami`, `v3 task add/update/close/reopen/move/visibility/delete`, `v3 route add/delete`, `v3 submit`, `v3 check`, `v3 workers`, `v3 rankings`), replacing legacy `gb.py`.
+- **v3 Control-Plane publishing & admin (`v3` / `gb_cli.py`)**: Zero-PR task & research desk publishing (`v3 login`, `v3 whoami`, `v3 desk list/show/create/launch/update/visibility/verify`, `v3 task add/update/close/reopen/move/visibility/delete`, `v3 route add/delete`, `v3 submit`, `v3 check`, `v3 workers`, `v3 rankings`), replacing legacy `gb.py`.
+- **Local MCP Server + Research Desk Launch Skill (`mcp` / `goldbach-mcp`)**: Pure-stdlib stdio MCP server reusing the local `publish`/`admin` bearer token so administrators and publishers can launch new research desks, routes, and initial Lean 4 tasks directly via Skill + AI + MCP.
 
 ## Local `leck` Kernel Preflight (Linux / Windows / macOS)
 
@@ -35,4 +36,14 @@ python goldbach_cli.py leck check lean/Conjectures/Cuts/Task<24hex>.lean --proje
 python goldbach_cli.py submit-gap ./proof.tar.gz --dry-run --leck --project ./lean
 ```
 
-See [.agents/skills/goldbach-cli/SKILL.md](.agents/skills/goldbach-cli/SKILL.md) for the agent skill specification.
+## Local MCP Server for Research Desk Launch
+
+```bash
+# 1. Save your existing publish/admin bearer token once
+python goldbach_cli.py v3 --url https://www.goldbach.tech login --token "$GB_TOKEN"
+
+# 2. Register the local stdio MCP server in Claude Code / Codex / Antigravity / Cursor
+python goldbach_cli.py mcp
+```
+
+See [.agents/skills/goldbach-cli/SKILL.md](.agents/skills/goldbach-cli/SKILL.md) and [.agents/skills/goldbach-desk-launch/SKILL.md](.agents/skills/goldbach-desk-launch/SKILL.md) for the agent skill specifications.
