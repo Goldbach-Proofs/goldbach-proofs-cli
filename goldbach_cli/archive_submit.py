@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import SITE, authenticated_login, infer_problem_for_gap
-from .http_auth import DeskRefusal, NoRedirect, desk, ensure_contributor_pass
+from .http_auth import DeskRefusal, NoRedirect, desk, ensure_contributor_pass, resolve_priority_token
 
 MAX_FILE_BYTES = 128 * 1024
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
@@ -404,6 +404,7 @@ def submit_gap_archive(args: Any) -> int:
         return 0
 
     compile_profile = getattr(args, "compile_profile", "auto") or "auto"
+    no_priority = bool(getattr(args, "no_priority", False))
     if args.v3_token:
         qs_params = {
             "task_id": gap_id,
@@ -414,18 +415,23 @@ def submit_gap_archive(args: Any) -> int:
         }
         if compile_profile != "auto":
             qs_params["compile_profile"] = compile_profile
+        if no_priority:
+            qs_params["no_priority"] = "1"
         qs = urllib.parse.urlencode(qs_params)
         url = f"{SITE}/api/v1/submissions?{qs}"
         payload = source.read_bytes() if (source.is_file() and source.name.lower().endswith((".tar.gz", ".tgz"))) else gbdl_bytes
+        v3_headers = {
+            "Authorization": f"Bearer {args.v3_token.strip()}",
+            "Content-Type": "application/gzip",
+            "Content-Length": str(len(payload)),
+        }
+        if no_priority:
+            v3_headers["X-Goldbach-No-Priority"] = "1"
         req = urllib.request.Request(
             url,
             data=payload,
             method="POST",
-            headers={
-                "Authorization": f"Bearer {args.v3_token.strip()}",
-                "Content-Type": "application/gzip",
-                "Content-Length": str(len(payload)),
-            },
+            headers=v3_headers,
         )
         try:
             with urllib.request.build_opener(NoRedirect()).open(req, timeout=180) as resp:
@@ -552,15 +558,26 @@ def submit_gap_archive(args: Any) -> int:
         print(json.dumps({"already_received": True, **receipt}, indent=2, ensure_ascii=False))
         return 0
 
+    put_headers = {
+        "Content-Type": "application/gzip",
+        "Content-Length": str(len(gbdl_bytes)),
+        "X-Goldbach-Upload-Ticket": receipt["upload_ticket"],
+    }
+    if no_priority:
+        put_headers["X-Goldbach-No-Priority"] = "1"
+    else:
+        eff_prio_tok = resolve_priority_token(
+            getattr(args, "priority_token", ""),
+            target_url=receipt["upload_url"],
+        )
+        if eff_prio_tok:
+            put_headers["X-Goldbach-Token"] = eff_prio_tok
+
     put_req = urllib.request.Request(
         receipt["upload_url"],
         data=gbdl_bytes,
         method="PUT",
-        headers={
-            "Content-Type": "application/gzip",
-            "Content-Length": str(len(gbdl_bytes)),
-            "X-Goldbach-Upload-Ticket": receipt["upload_ticket"],
-        },
+        headers=put_headers,
     )
     try:
         with urllib.request.build_opener(NoRedirect()).open(put_req, timeout=300) as resp:
@@ -579,6 +596,8 @@ def submit_gap_archive(args: Any) -> int:
         "submission_id": receipt["submission_id"],
         "points_locked": receipt.get("points"),
         "compile_profile": compile_profile,
+        "priority": int(upload_res.get("priority") or 0) if isinstance(upload_res, dict) else 0,
+        "queue": (upload_res.get("queue") or "normal") if isinstance(upload_res, dict) else "normal",
         "upload": upload_res,
         "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id}{kind_flag} --status",
     }

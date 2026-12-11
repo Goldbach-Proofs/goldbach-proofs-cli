@@ -54,6 +54,60 @@ def staging_auth_header():
     return "Basic " + base64.b64encode(raw.encode("utf-8")).decode("ascii")
 
 
+def _same_trusted_origin(saved_url: str, target_url: str) -> bool:
+    import urllib.parse
+
+    su = urllib.parse.urlsplit((saved_url or "").strip())
+    tu = urllib.parse.urlsplit((target_url or "").strip())
+    if not su.hostname or not tu.hostname:
+        return False
+    ss = (su.scheme or "").lower()
+    ts = (tu.scheme or "").lower()
+    if ss != ts or ts not in ("http", "https"):
+        return False
+    sh, th = su.hostname.lower(), tu.hostname.lower()
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    if ts == "http" and th not in loopback:
+        return False
+    sp = su.port or (443 if ss == "https" else 80)
+    tp = tu.port or (443 if ts == "https" else 80)
+    if sp != tp:
+        return False
+    if sh == th:
+        return True
+    prod_aliases = {"www.goldbach.tech", "goldbach.tech", "www.movan.tech", "movan.tech"}
+    return ts == "https" and sh in prod_aliases and th in prod_aliases
+
+
+def resolve_priority_token(explicit: str = "", *, target_url: str = "") -> str:
+    """Resolve optional Control-Plane `gb_...` token for priority-queue CLI submissions.
+
+    Precedence: explicit CLI arg > GOLDBACH_TOKEN > GB_TOKEN > $XDG_CONFIG_HOME/goldbach-v3/config.json.
+    When target_url is provided, tokens are only returned if target_url matches the expected origin
+    (SITE for explicit/env tokens; saved config URL for config.json) to prevent token leakage.
+    """
+    site_trusted = (not target_url) or _same_trusted_origin(SITE, target_url)
+    tok = (explicit or "").strip()
+    if tok.startswith("gb_"):
+        return tok if site_trusted else ""
+    for env_key in ("GOLDBACH_TOKEN", "GB_TOKEN"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val.startswith("gb_"):
+            return val if site_trusted else ""
+    cfg_base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    cfg_path = cfg_base / "goldbach-v3" / "config.json"
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+        saved_tok = str(cfg.get("token") or "").strip()
+        saved_url = str(cfg.get("url") or "").strip()
+        if saved_tok.startswith("gb_") and (not target_url or _same_trusted_origin(saved_url, target_url)):
+            return saved_tok
+    return ""
+
+
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
