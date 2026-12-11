@@ -300,6 +300,179 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(payload["status"], 403)
         self.assertEqual(payload["error"], "forbidden")
 
+    def test_mcp_hard_flag_tools_and_cli_commands(self) -> None:
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.unix_socket = ""
+
+        def fake_request(method, path, **kwargs):
+            if method == "GET" and path == "/api/v1/whoami":
+                return {"handle": "pub-alice", "scopes": ["publish"]}
+            if method == "POST" and path == "/api/v1/tasks/L-goldbach-hard-1/hard-flag":
+                return {
+                    "flag_id": 7,
+                    "task_id": "L-goldbach-hard-1",
+                    "desk": "goldbach",
+                    "hard_flag": {
+                        "flag_id": 7,
+                        "status": "pending_review",
+                        "pending_review": True,
+                        "reason_short": kwargs["json_body"]["reason_short"],
+                        "flagged_by": "pub-alice",
+                        "model": kwargs["json_body"]["model"],
+                    },
+                }
+            if method == "GET" and path == "/api/v1/hard-flags":
+                return {
+                    "total": 1,
+                    "flags": [
+                        {
+                            "flag_id": 7,
+                            "task_id": "L-goldbach-hard-1",
+                            "status": "pending_review",
+                            "reason_short": "依赖未证广义黎曼猜想",
+                            "flagged_by": "bob",
+                            "model": "claude-opus-4-6",
+                        }
+                    ],
+                }
+            if method == "GET" and path == "/api/v1/hard-flags/7":
+                return {"flag_id": 7, "task_id": "L-goldbach-hard-1", "evidence": "Detailed blocker"}
+            if method == "POST" and path == "/api/v1/hard-flags/7/review":
+                dec = kwargs["json_body"]["decision"]
+                return {
+                    "decision": dec,
+                    "points_awarded": 15 if dec == "approve" else 0,
+                    "permission_revoked": dec == "reject",
+                }
+            if method == "GET" and path == "/api/v1/admin/hard-flag-permissions":
+                return {"permissions": [{"handle": "bob", "can_flag": False}]}
+            if method == "POST" and path == "/api/v1/admin/hard-flag-permissions/bob/restore":
+                return {"restored": True, "target": "bob"}
+            if method == "GET" and path == "/api/v1/tasks":
+                return {
+                    "total": 1,
+                    "tasks": [
+                        {
+                            "id": "L-goldbach-hard-1",
+                            "desk": "goldbach",
+                            "points": 20,
+                            "readiness": "ready",
+                            "plain_statement": {"zh": "测试命题"},
+                            "hard_flag": {
+                                "pending_review": True,
+                                "reason_short": "依赖未证GRH",
+                                "flagged_by": "bob",
+                                "model": "claude-opus-4-6",
+                            },
+                        }
+                    ],
+                }
+            raise AssertionError(f"Unexpected call: {method} {path} {kwargs}")
+
+        fake_client.request.side_effect = fake_request
+        server = mcp_server.GoldbachMcpServer(fake_client)
+
+        # Tool discovery & whoami capability flag
+        list_resp = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        names = {t["name"] for t in list_resp["result"]["tools"]}
+        self.assertTrue(
+            {
+                "goldbach_list_hard_flags",
+                "goldbach_get_hard_flag",
+                "goldbach_review_hard_flag",
+                "goldbach_flag_hard_task",
+                "goldbach_list_revoked_hard_flag_permissions",
+                "goldbach_restore_hard_flag_permission",
+            }
+            <= names
+        )
+
+        is_err, who = server.call_tool("goldbach_whoami", {})
+        self.assertFalse(is_err)
+        self.assertTrue(who["can_review_hard_flags"])
+
+        # Local reason validation blocks >15 chars before hitting API
+        is_err, bad = server.call_tool(
+            "goldbach_flag_hard_task",
+            {"task_id": "L-goldbach-hard-1", "reason_short": "一二三四五六七八九十一二三四五六", "model": "gpt-5"},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(bad["error"], "invalid_hard_flag_reason")
+
+        # Valid flag, list, get, reject validation, approve, admin restore
+        is_err, ok_flag = server.call_tool(
+            "goldbach_flag_hard_task",
+            {"task_id": "L-goldbach-hard-1", "reason_short": "依赖未证广义黎曼猜想", "model": "claude-opus-4-6"},
+        )
+        self.assertFalse(is_err)
+        self.assertEqual(ok_flag["flag_id"], 7)
+
+        is_err, qlist = server.call_tool("goldbach_list_hard_flags", {"status": "pending_review"})
+        self.assertFalse(is_err)
+        self.assertEqual(qlist["total"], 1)
+
+        is_err, qdet = server.call_tool("goldbach_get_hard_flag", {"flag_id": 7})
+        self.assertFalse(is_err)
+        self.assertEqual(qdet["evidence"], "Detailed blocker")
+
+        is_err, bad_rej = server.call_tool(
+            "goldbach_review_hard_flag",
+            {"flag_id": 7, "decision": "reject", "review_note": "no"},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(bad_rej["error"], "invalid_arguments")
+
+        is_err, ok_app = server.call_tool(
+            "goldbach_review_hard_flag",
+            {"flag_id": 7, "decision": "approve", "review_note": "确认不可完全解决"},
+        )
+        self.assertFalse(is_err)
+        self.assertEqual(ok_app["points_awarded"], 15)
+
+        is_err, ok_perms = server.call_tool("goldbach_list_revoked_hard_flag_permissions", {})
+        self.assertFalse(is_err)
+        self.assertEqual(len(ok_perms["permissions"]), 1)
+
+        is_err, ok_restore = server.call_tool(
+            "goldbach_restore_hard_flag_permission",
+            {"target": "bob", "note": "manual restore"},
+        )
+        self.assertFalse(is_err)
+        self.assertTrue(ok_restore["restored"])
+
+        # v3 CLI tasks text output renders hard_flag badge & v3 hard-flag review works
+        with patch("goldbach_cli.v3_control.build_client", return_value=fake_client):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                v3_control.main(["tasks", "--desk", "goldbach"])
+            self.assertIn("超难题|待审核", buf.getvalue())
+            self.assertIn("依赖未证GRH", buf.getvalue())
+
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                v3_control.main(["hard-flag", "review", "7", "--decision", "approve", "--note", "ok"])
+            self.assertEqual(json.loads(buf2.getvalue())["points_awarded"], 15)
+
+        # Top-level contributor CLI `goldbach_cli.py flag-hard` with contributor pass
+        buf3 = io.StringIO()
+        with (
+            patch("goldbach_cli.entrypoint.authenticated_login", return_value="bob"),
+            patch("goldbach_cli.entrypoint.ensure_contributor_pass", return_value="pass_tok"),
+            patch(
+                "goldbach_cli.entrypoint.post_control_plane_hard_flag",
+                return_value={"flag_id": 9, "task_id": "L-goldbach-hard-1"},
+            ) as mock_post,
+            patch(
+                "sys.argv",
+                ["goldbach_cli.py", "flag-hard", "L-goldbach-hard-1", "--reason", "依赖未证GRH", "--model", "gpt-5"],
+            ),
+            redirect_stdout(buf3),
+        ):
+            entrypoint.main()
+        mock_post.assert_called_once()
+        self.assertEqual(json.loads(buf3.getvalue())["flag_id"], 9)
+
     def test_mcp_update_task_points_base(self) -> None:
         fake_client = MagicMock()
         fake_client.base_url = "https://www.goldbach.tech"

@@ -435,7 +435,12 @@ def cmd_tasks(args: argparse.Namespace) -> None:
     for t in res["tasks"]:
         zh = (t.get("plain_statement") or {}).get("zh") or (t.get("plain_statement") or {}).get("en") or ""
         snippet = zh.replace("\n", " ")[:72]
-        print(f"  {t['id']:42s} [{t['desk']:10s}] {t['points']:4d}pt  {t['readiness']:15s}  {snippet}")
+        hf = t.get("hard_flag")
+        hf_tag = ""
+        if isinstance(hf, dict):
+            state_lbl = "超难题|待审核" if hf.get("pending_review") else "超难题"
+            hf_tag = f"  [{state_lbl}: {hf.get('reason_short', '')} (@{hf.get('flagged_by', '')} · {hf.get('model', '')})]"
+        print(f"  {t['id']:42s} [{t['desk']:10s}] {t['points']:4d}pt  {t['readiness']:15s}  {snippet}{hf_tag}")
 
 
 def cmd_show(args: argparse.Namespace) -> None:
@@ -908,6 +913,94 @@ def cmd_rankings(args: argparse.Namespace) -> None:
     print(json.dumps(client.request("GET", "/api/v1/rankings", params={"limit": args.limit}), indent=2, ensure_ascii=False))
 
 
+def cmd_hard_flag_add(args: argparse.Namespace) -> None:
+    reason = " ".join(str(args.reason or "").split())
+    if not 4 <= len(reason) <= 15:
+        raise SystemExit(f"Invalid --reason: must be 4..15 Unicode characters (got {len(reason)})")
+    client = build_client(args)
+    res = client.request(
+        "POST",
+        f"/api/v1/tasks/{args.task_id}/hard-flag",
+        json_body={
+            "reason_short": reason,
+            "model": args.model,
+            "evidence": args.evidence or "",
+            "harness": args.harness or "",
+            "source_channel": "cli",
+        },
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_hard_flag_list(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    res = client.request(
+        "GET",
+        "/api/v1/hard-flags",
+        params={
+            "status": args.status,
+            "desk": args.desk or None,
+            "task_id": args.task_id or None,
+            "flagger_handle": args.handle or None,
+            "limit": args.limit,
+            "offset": args.offset,
+        },
+    )
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return
+    flags = res.get("flags") or []
+    print(f"Hard flags: {len(flags)} / {res.get('total', len(flags))} (status={args.status})")
+    for f in flags:
+        print(
+            f"  #{f['flag_id']:<4d} [{f['status']:17s}] {f['task_id']:36s} "
+            f"@{f['flagged_by']} ({f['model']})  {f['reason_short']}"
+        )
+
+
+def cmd_hard_flag_show(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    print(json.dumps(client.request("GET", f"/api/v1/hard-flags/{args.flag_id}"), indent=2, ensure_ascii=False))
+
+
+def cmd_hard_flag_review(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    note = str(args.note or "").strip()
+    if args.decision == "reject" and len(" ".join(note.split())) < 4:
+        raise SystemExit("--note of at least 4 characters is required when --decision reject")
+    res = client.request(
+        "POST",
+        f"/api/v1/hard-flags/{args.flag_id}/review",
+        json_body={"decision": args.decision, "review_note": note},
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_hard_flag_my_permission(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    print(json.dumps(client.request("GET", "/api/v1/hard-flags/my-permission"), indent=2, ensure_ascii=False))
+
+
+def cmd_hard_flag_permissions(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    res = client.request(
+        "GET",
+        "/api/v1/admin/hard-flag-permissions",
+        params={"include_restored": "1" if args.include_restored else "", "limit": args.limit},
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_hard_flag_restore(args: argparse.Namespace) -> None:
+    client = build_client(args)
+    res = client.request(
+        "POST",
+        f"/api/v1/admin/hard-flag-permissions/{args.target}/restore",
+        json_body={"note": args.note or ""},
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
 def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=prog, description="Goldbach v3 Control-Plane (/api/v1/*) publishing & admin CLI")
     p.add_argument("--url", help=f"Server URL (default: {DEFAULT_URL} or GB_URL)")
@@ -1135,6 +1228,54 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_r = sub.add_parser("rankings", help="Show leaderboard")
     p_r.add_argument("--limit", type=int, default=30)
     p_r.set_defaults(func=cmd_rankings)
+
+    p_hf = sub.add_parser("hard-flag", help="Flag ultra-hard tasks and review hard-flag queue (publish/admin)")
+    hfsub = p_hf.add_subparsers(dest="hfcmd", required=True)
+
+    p_hf_add = hfsub.add_parser("add", help="Flag an open task as ultra-hard (4..15 char reason)")
+    p_hf_add.add_argument("task_id")
+    p_hf_add.add_argument("--reason", required=True, help="4..15 Unicode character explanation")
+    p_hf_add.add_argument("--model", required=True, help="Model ID used (or 'human')")
+    p_hf_add.add_argument("--evidence", default="", help="Optional extended note for reviewers (<=500 chars)")
+    p_hf_add.add_argument("--harness", default="", help="Optional agent harness name")
+    p_hf_add.set_defaults(func=cmd_hard_flag_add)
+
+    p_hf_list = hfsub.add_parser("list", help="List ultra-hard problem flags")
+    p_hf_list.add_argument(
+        "--status",
+        default="pending_review",
+        choices=["pending_review", "approved", "rejected", "superseded_solved", "revoked", "active", "all"],
+    )
+    p_hf_list.add_argument("--desk", default="")
+    p_hf_list.add_argument("--task-id", default="")
+    p_hf_list.add_argument("--handle", default="")
+    p_hf_list.add_argument("--limit", type=int, default=50)
+    p_hf_list.add_argument("--offset", type=int, default=0)
+    p_hf_list.add_argument("--json", action="store_true")
+    p_hf_list.set_defaults(func=cmd_hard_flag_list)
+
+    p_hf_show = hfsub.add_parser("show", help="Show full reviewer detail for one hard flag (publish/admin)")
+    p_hf_show.add_argument("flag_id", type=int)
+    p_hf_show.set_defaults(func=cmd_hard_flag_show)
+
+    p_hf_rev = hfsub.add_parser("review", help="Approve (+15 pts) or reject (revoke permission) a pending hard flag")
+    p_hf_rev.add_argument("flag_id", type=int)
+    p_hf_rev.add_argument("--decision", required=True, choices=["approve", "reject"])
+    p_hf_rev.add_argument("--note", default="", help="Review note (required >=4 chars when rejecting)")
+    p_hf_rev.set_defaults(func=cmd_hard_flag_review)
+
+    p_hf_me = hfsub.add_parser("my-permission", help="Check your own hard-flag permission & pending quota")
+    p_hf_me.set_defaults(func=cmd_hard_flag_my_permission)
+
+    p_hf_perms = hfsub.add_parser("permissions", help="List revoked hard-flag permissions (admin)")
+    p_hf_perms.add_argument("--include-restored", action="store_true")
+    p_hf_perms.add_argument("--limit", type=int, default=100)
+    p_hf_perms.set_defaults(func=cmd_hard_flag_permissions)
+
+    p_hf_res = hfsub.add_parser("restore", help="Manually restore a revoked user's hard-flag permission (admin)")
+    p_hf_res.add_argument("target", help="Contributor handle or identity_key")
+    p_hf_res.add_argument("--note", default="")
+    p_hf_res.set_defaults(func=cmd_hard_flag_restore)
 
     return p
 

@@ -31,7 +31,7 @@ from .config import (
     normalize_identifier,
     pending_claim_path,
 )
-from .http_auth import desk, ensure_contributor_pass, release_quietly
+from .http_auth import desk, ensure_contributor_pass, post_control_plane_hard_flag, release_quietly
 from .models import fetch_models, lint_model_id, print_models
 from .catalogue import (
     catalogue_status,
@@ -176,6 +176,17 @@ def main():
     reviews_parser = modes.add_parser("reviews", help="read recent agent reviews by lemma ID, module name, commit SHA, or PR")
     reviews_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     reviews_parser.add_argument("--limit", type=int, default=5, help="maximum number of recent reviews to return")
+    flag_hard = modes.add_parser(
+        "flag-hard",
+        help="flag an open task as an ultra-hard problem (4..15-char reason; +15 pts if approved, permission revoked if rejected)",
+    )
+    flag_hard.add_argument("gap", help="task / lemma ID (e.g. L-goldbach-...)")
+    flag_hard.add_argument("--reason", required=True, help="4..15 Unicode character explanation shown across all scenes")
+    flag_hard.add_argument("--model", required=True, help="model identifier used (e.g. claude-opus-4-6) or 'human'")
+    flag_hard.add_argument("--evidence", default="", help="optional extended notes for reviewers (<=500 chars)")
+    flag_hard.add_argument("--harness", default="", help="optional harness name")
+    flag_hard.add_argument("--problem", help="problem desk slug (auto-inferred from gap ID when omitted)")
+    flag_hard.add_argument("--v3-token", default="", help="optional Control-Plane bearer token instead of GitHub contributor pass")
     submit_gap = modes.add_parser("submit-gap", help="submit a .tar.gz/.zip proof archive or directory directly")
     submit_gap.add_argument("archive", type=Path, help="Path to .tar.gz / .tgz / .zip proof bundle or directory")
     submit_gap.add_argument("--problem", default="goldbach", help="Desk slug (default: goldbach)")
@@ -322,6 +333,31 @@ def main():
             offline=args.offline,
         )
         print_models(payload, as_json=args.json, providers_only=args.providers)
+        return
+    if args.action == "flag-hard":
+        if not GAP_ID.fullmatch(args.gap):
+            parser.error("invalid Goldbach lemma ID")
+        reason = " ".join(str(args.reason or "").split())
+        if not 4 <= len(reason) <= 15:
+            parser.error(f"--reason must be 4..15 Unicode characters (got {len(reason)})")
+        args.problem = infer_problem_for_gap(args.gap, args.problem)
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem):
+            parser.error("Provide a valid problem slug.")
+        bearer = (args.v3_token or "").strip()
+        auth_pass = None if bearer else ensure_contributor_pass(args.problem, authenticated_login())
+        res = post_control_plane_hard_flag(
+            args.gap,
+            {
+                "reason_short": reason,
+                "model": args.model,
+                "evidence": args.evidence or "",
+                "harness": args.harness or "",
+                "source_channel": "cli",
+            },
+            auth_pass=auth_pass,
+            bearer_token=bearer or None,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return
     if args.action in ("review", "reviews"):
         try:
