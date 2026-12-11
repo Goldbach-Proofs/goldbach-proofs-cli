@@ -232,7 +232,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "goldbach_update_desk",
         "description": (
             "Update metadata (title, question, summary, formula, background, materials, or visibility) "
-            "of a dynamic research desk (reuses `publish` scope for dynamic desks, `admin` for all desks)."
+            "of a research desk. Both `publish` and `admin` scopes can update bilingual profile copy on "
+            "dynamic desks and non-`goldbach` seed desks (e.g., `tfc`, `planar-jacobian`); changing seed desk "
+            "visibility, editing `goldbach`, or soft-deleting requires `admin` scope."
         ),
         "inputSchema": {
             "type": "object",
