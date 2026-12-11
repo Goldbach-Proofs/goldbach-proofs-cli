@@ -479,6 +479,127 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "goldbach_list_hard_flags",
+        "description": (
+            "List ultra-hard problem flags (defaults to `pending_review` queue when authenticated with "
+            "`publish` or `admin` token; includes 15-char reason, optional reviewer evidence, task summary, "
+            "and flagger stats)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["pending_review", "approved", "rejected", "superseded_solved", "revoked", "active", "all"],
+                    "default": "pending_review",
+                },
+                "desk": {"type": "string", "description": "Optional desk slug filter."},
+                "task_id": {"type": "string", "description": "Optional exact task ID filter."},
+                "flagger_handle": {"type": "string", "description": "Optional flagger handle filter."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_get_hard_flag",
+        "description": (
+            "Inspect full review context for one ultra-hard problem flag (reuses `publish` or `admin` token): "
+            "full Lean statement, dependencies, 15-char reason, extended evidence, recent CI failures, and flagger history."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["flag_id"],
+            "properties": {
+                "flag_id": {"type": "integer", "minimum": 1},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_review_hard_flag",
+        "description": (
+            "Approve or reject a pending ultra-hard problem flag via POST /api/v1/hard-flags/{flag_id}/review "
+            "(uses ordinary task-publisher `publish` token or `admin`). Approving awards +15 leaderboard points "
+            "to the flagger and removes the pending badge; rejecting unlocks the task and revokes the flagger's "
+            "marking permission until manually restored by an admin."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["flag_id", "decision"],
+            "properties": {
+                "flag_id": {"type": "integer", "minimum": 1},
+                "decision": {"type": "string", "enum": ["approve", "reject"]},
+                "review_note": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Reviewer rationale (required, >=4 chars when decision='reject').",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_flag_hard_task",
+        "description": (
+            "Flag an open public task as an ultra-hard problem (impossible to completely solve at the current stage) "
+            "with a 4..15-character reason and model used (max 2 concurrent pending flags per user; no duplicate flags)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id", "reason_short", "model"],
+            "properties": {
+                "task_id": {"type": "string"},
+                "reason_short": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 15,
+                    "description": "Concise 4..15 Unicode character reason displayed across all scenes.",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Canonical model identifier used (e.g. 'claude-opus-4-6') or 'human'.",
+                },
+                "evidence": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "Optional extended context visible only to reviewers.",
+                },
+                "harness": {"type": "string", "description": "Optional agent harness name."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_list_revoked_hard_flag_permissions",
+        "description": "List contributors whose ultra-hard flagging permission is revoked (requires `admin` scope).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_restored": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_restore_hard_flag_permission",
+        "description": (
+            "Manually restore a contributor's revoked ultra-hard flagging permission by handle or identity_key "
+            "(requires `admin` scope)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+                "target": {"type": "string", "description": "Contributor handle or identity_key (e.g. 'alice' or 'github:12345')."},
+                "note": {"type": "string", "maxLength": 500, "description": "Optional restoration note for audit log."},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -499,6 +620,7 @@ class GoldbachMcpServer:
                     "server_url": self.client.base_url,
                     "using_unix_socket": bool(self.client.unix_socket),
                     "can_launch_desk": bool(scopes & {"publish", "admin"}),
+                    "can_review_hard_flags": bool(scopes & {"publish", "admin"}),
                     "is_admin": "admin" in scopes,
                 }
 
@@ -644,6 +766,85 @@ class GoldbachMcpServer:
                     return True, {"error": "invalid_arguments", "message": "slug is required"}
                 res = verify_desk_live(self.client, slug)
                 return (not bool(res.get("ok"))), res
+
+            if name == "goldbach_list_hard_flags":
+                params = {
+                    "status": args.get("status") or "pending_review",
+                    "desk": args.get("desk") or None,
+                    "task_id": args.get("task_id") or None,
+                    "flagger_handle": args.get("flagger_handle") or None,
+                    "limit": int(args.get("limit", 50)),
+                    "offset": int(args.get("offset", 0)),
+                }
+                return False, self.client.request("GET", "/api/v1/hard-flags", params=params)
+
+            if name == "goldbach_get_hard_flag":
+                flag_id = args.get("flag_id")
+                if isinstance(flag_id, bool) or not isinstance(flag_id, int) or flag_id < 1:
+                    return True, {"error": "invalid_arguments", "message": "flag_id must be a positive integer"}
+                return False, self.client.request("GET", f"/api/v1/hard-flags/{flag_id}")
+
+            if name == "goldbach_review_hard_flag":
+                flag_id = args.get("flag_id")
+                decision = str(args.get("decision") or "").strip().lower()
+                review_note = str(args.get("review_note") or "").strip()
+                if isinstance(flag_id, bool) or not isinstance(flag_id, int) or flag_id < 1:
+                    return True, {"error": "invalid_arguments", "message": "flag_id must be a positive integer"}
+                if decision not in ("approve", "reject"):
+                    return True, {"error": "invalid_arguments", "message": "decision must be 'approve' or 'reject'"}
+                if decision == "reject" and len(" ".join(review_note.split())) < 4:
+                    return True, {
+                        "error": "invalid_arguments",
+                        "message": "review_note of at least 4 characters is required when decision='reject'",
+                    }
+                res = self.client.request(
+                    "POST",
+                    f"/api/v1/hard-flags/{flag_id}/review",
+                    json_body={"decision": decision, "review_note": review_note},
+                )
+                return False, res
+
+            if name == "goldbach_flag_hard_task":
+                task_id = str(args.get("task_id") or "").strip()
+                reason = " ".join(str(args.get("reason_short") or "").split())
+                model = str(args.get("model") or "").strip()
+                if not task_id or not model:
+                    return True, {"error": "invalid_arguments", "message": "task_id, reason_short, and model are required"}
+                if not 4 <= len(reason) <= 15:
+                    return True, {
+                        "error": "invalid_hard_flag_reason",
+                        "message": f"reason_short must be 4..15 characters (got {len(reason)})",
+                    }
+                res = self.client.request(
+                    "POST",
+                    f"/api/v1/tasks/{task_id}/hard-flag",
+                    json_body={
+                        "reason_short": reason,
+                        "model": model,
+                        "evidence": str(args.get("evidence") or ""),
+                        "harness": str(args.get("harness") or ""),
+                        "source_channel": "mcp",
+                    },
+                )
+                return False, res
+
+            if name == "goldbach_list_revoked_hard_flag_permissions":
+                params = {
+                    "include_restored": "1" if args.get("include_restored") else "",
+                    "limit": int(args.get("limit", 100)),
+                }
+                return False, self.client.request("GET", "/api/v1/admin/hard-flag-permissions", params=params)
+
+            if name == "goldbach_restore_hard_flag_permission":
+                target = str(args.get("target") or "").strip()
+                if not target:
+                    return True, {"error": "invalid_arguments", "message": "target handle or identity_key is required"}
+                res = self.client.request(
+                    "POST",
+                    f"/api/v1/admin/hard-flag-permissions/{target}/restore",
+                    json_body={"note": str(args.get("note") or "")},
+                )
+                return False, res
 
             return True, {"error": "unknown_tool", "message": f"unknown tool: {name!r}"}
         except ApiError as exc:

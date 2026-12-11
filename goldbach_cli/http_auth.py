@@ -111,6 +111,39 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             raise SystemExit(f"Could not reach the Goldbach desk: {reason}") from None
 
 
+def post_control_plane_hard_flag(task_id, payload, *, auth_pass=None, bearer_token=None):
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    staging_auth = staging_auth_header()
+    if staging_auth:
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
+    if bearer_token:
+        headers["Authorization"] = "Bearer " + bearer_token.strip()
+    elif auth_pass:
+        headers["X-Goldbach-Auth"] = auth_pass
+    req = urllib.request.Request(
+        f"{SITE}/api/v1/tasks/{task_id}/hard-flag",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        try:
+            body = json.loads(error.read(8192))
+            code = body.get("error", "request refused") if isinstance(body, dict) else "request refused"
+            msg = body.get("message", "") if isinstance(body, dict) else ""
+        except (ValueError, AttributeError):
+            body = {}
+            code = "request refused"
+            msg = ""
+        raise DeskRefusal("flag-hard", error.code, code, hint=msg, details=body if isinstance(body, dict) else {}) from None
+    except (urllib.error.URLError, TimeoutError) as error:
+        reason = getattr(error, "reason", error)
+        raise SystemExit(f"Could not reach Goldbach server: {reason}") from None
+
+
 def load_public_json(opener, url):
     headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
     staging_auth = staging_auth_header()
