@@ -58,20 +58,49 @@ class DeskValidationAndCliTests(unittest.TestCase):
         self.assertFalse(bad_slug["ok"])
         self.assertTrue(any("slug" in e for e in bad_slug["errors"]))
 
+        bad_cuts = desks.validate_desk_spec_local(_sample_spec(slug="cuts"))
+        self.assertFalse(bad_cuts["ok"])
+        self.assertTrue(any("slug" in e for e in bad_cuts["errors"]))
+
         bad_digits = desks.validate_desk_spec_local(_sample_spec(slug="collatz-3"))
         self.assertFalse(bad_digits["ok"])
 
-        bad_mat = desks.validate_desk_spec_local(
-            _sample_spec(materials=[{"zh": "资料", "en": "Ref", "url": "javascript:alert(1)"}])
+        for bad_url in ("javascript:alert(1)", "http://", "https://"):
+            bad_mat = desks.validate_desk_spec_local(
+                _sample_spec(materials=[{"zh": "资料", "en": "Ref", "url": bad_url}])
+            )
+            self.assertFalse(bad_mat["ok"], f"expected failure for {bad_url!r}")
+            self.assertTrue(any("materials[0].url" in e for e in bad_mat["errors"]))
+
+        cyclic_routes = desks.validate_desk_spec_local(
+            _sample_spec(
+                routes=[
+                    {"id": "r1", "title_zh": "一", "title_en": "One", "feeds": ["r2"]},
+                    {"id": "r2", "title_zh": "二", "title_en": "Two", "feeds": ["r1"]},
+                ],
+                tasks=[],
+            )
         )
-        self.assertFalse(bad_mat["ok"])
-        self.assertTrue(any("materials[0].url" in e for e in bad_mat["errors"]))
+        self.assertFalse(cyclic_routes["ok"])
+        self.assertTrue(any("cycle" in e for e in cyclic_routes["errors"]))
 
         bad_task_prefix = desks.validate_desk_spec_local(
             _sample_spec(tasks=[{"id": "L-other-foo", "statement": "1 = 1"}])
         )
         self.assertFalse(bad_task_prefix["ok"])
         self.assertTrue(any("must start with 'L-collatz-lab-'" in e for e in bad_task_prefix["errors"]))
+
+        # Task points_base validation
+        good_pb = desks.validate_desk_spec_local(
+            _sample_spec(tasks=[{"id": "L-collatz-lab-base", "route_id": "stopping-time", "statement": "1 = 1", "points_base": 250}])
+        )
+        self.assertTrue(good_pb["ok"], good_pb)
+        for bad_pb in (0, -1, 100_001, True, "50"):
+            bad_pb_res = desks.validate_desk_spec_local(
+                _sample_spec(tasks=[{"id": "L-collatz-lab-base", "route_id": "stopping-time", "statement": "1 = 1", "points_base": bad_pb}])
+            )
+            self.assertFalse(bad_pb_res["ok"], f"expected failure for points_base={bad_pb!r}")
+            self.assertTrue(any("points_base" in e for e in bad_pb_res["errors"]))
 
     def test_v3_desk_create_dry_run_and_launch_from_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,6 +160,27 @@ class DeskValidationAndCliTests(unittest.TestCase):
                 "POST",
                 "/api/v1/desks/collatz-lab/visibility",
                 json_body={"visibility": "public", "reason": "launch"},
+            )
+
+            fake_client.request.return_value = {"status": "checking", "job_id": "job_pts"}
+            with redirect_stdout(io.StringIO()):
+                v3_control.main([
+                    "task", "add",
+                    "--desk", "collatz-lab",
+                    "--id", "L-collatz-lab-bounty",
+                    "--statement", "∀ n : Nat, n = n",
+                    "--points-base", "120",
+                ])
+            _, kwargs = fake_client.request.call_args
+            self.assertEqual(kwargs["json_body"]["points_base"], 120)
+
+            fake_client.request.return_value = {"id": "L-collatz-lab-bounty", "points_base": 300}
+            with redirect_stdout(io.StringIO()):
+                v3_control.main(["task", "update", "L-collatz-lab-bounty", "--points-base", "300"])
+            fake_client.request.assert_called_with(
+                "PATCH",
+                "/api/v1/tasks/L-collatz-lab-bounty",
+                json_body={"points_base": 300},
             )
 
 
@@ -249,6 +299,24 @@ class McpServerTests(unittest.TestCase):
         self.assertTrue(is_err)
         self.assertEqual(payload["status"], 403)
         self.assertEqual(payload["error"], "forbidden")
+
+    def test_mcp_update_task_points_base(self) -> None:
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.unix_socket = ""
+        fake_client.request.return_value = {"id": "L-collatz-lab-base", "points_base": 250}
+        server = mcp_server.GoldbachMcpServer(fake_client)
+        is_err, payload = server.call_tool(
+            "goldbach_update_task",
+            {"task_id": "L-collatz-lab-base", "points_base": 250},
+        )
+        self.assertFalse(is_err, payload)
+        self.assertEqual(payload["points_base"], 250)
+        fake_client.request.assert_called_once_with(
+            "PATCH",
+            "/api/v1/tasks/L-collatz-lab-base",
+            json_body={"points_base": 250},
+        )
 
 
 if __name__ == "__main__":

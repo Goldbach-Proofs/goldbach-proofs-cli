@@ -90,12 +90,12 @@ python goldbach_cli.py leck check ./proof.tar.gz --project ./lean --gap L-goldba
 python goldbach_cli.py v3 login --token "$GB_TOKEN"
 python goldbach_cli.py v3 whoami
 
-# 零 PR 发题 / 批量发题（JSON 文件或命令行参数）
-python goldbach_cli.py v3 task add --file ./tasks.json --wait
-python goldbach_cli.py v3 task update <TASK_ID> --brief-zh "..." --route <ROUTE_ID>
+# 零 PR 发题 / 批量发题（JSON 文件或命令行参数；支持 --points-base 初始积分：默认 1，publish ≤ 500，admin ≤ 100000）
+python goldbach_cli.py v3 task add --file ./tasks.json --points-base 50 --wait
+python goldbach_cli.py v3 task update <TASK_ID> --brief-zh "..." --route <ROUTE_ID> [--points-base 200]
 python goldbach_cli.py v3 task close <TASK_ID> --reason "..."
 python goldbach_cli.py v3 task reopen <TASK_ID>
-python goldbach_cli.py v3 task move <TASK_ID> --desk <DESK> --route <ROUTE_ID>
+python goldbach_cli.py v3 task move <TASK_ID> --desk <DESK> --route <ROUTE_ID> [--points-base 500]
 python goldbach_cli.py v3 task visibility <TASK_ID> --visibility hidden --reason "..."
 python goldbach_cli.py v3 task delete <TASK_ID> --reason "..."
 

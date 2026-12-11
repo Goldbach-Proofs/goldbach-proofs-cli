@@ -335,12 +335,58 @@ TOOLS: list[dict[str, Any]] = [
                             "imports": {"type": "array", "items": {"type": "string"}},
                             "role": {"type": "string", "enum": ["lemma", "target", "conditional", "endpoint"]},
                             "visibility": {"type": "string", "enum": ["public", "reserve"]},
-                            "points_base": {"type": "integer", "minimum": 1},
+                            "points_base": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100000,
+                                "description": (
+                                    "Initial points base (default 1; publish scope up to 500, "
+                                    "admin scope up to 100000; accrues +1 per 3 min)."
+                                ),
+                            },
                         },
                     },
                 },
                 "dry_run": {"type": "boolean", "default": False},
                 "skip_lean_check": {"type": "boolean", "default": False},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_update_task",
+        "description": (
+            "Update non-frozen metadata of a task via PATCH /api/v1/tasks/{task_id}. "
+            "Publish scope can edit copy fields on dynamic tasks; admin scope can also move tasks "
+            "or update `points_base` (1..100000) on open/unsettled tasks."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {
+                "task_id": {"type": "string"},
+                "desk": {"type": "string"},
+                "route_id": {"type": "string"},
+                "program": {"type": "string"},
+                "visibility": {"type": "string", "enum": ["public", "reserve"]},
+                "points_base": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000,
+                    "description": "Initial points base on an open task (admin only, 1..100000).",
+                },
+                "plain_statement": {
+                    "type": "object",
+                    "properties": {"zh": {"type": "string"}, "en": {"type": "string"}},
+                },
+                "brief": {
+                    "type": "object",
+                    "properties": {"zh": {"type": "string"}, "en": {"type": "string"}},
+                },
+                "source": {"type": "string"},
+                "role": {"type": "string", "enum": ["lemma", "target", "conditional", "endpoint"]},
+                "imports": {"type": "array", "items": {"type": "string"}},
+                "depends_on": {"type": "array", "items": {"type": "string"}},
             },
             "additionalProperties": False,
         },
@@ -377,7 +423,11 @@ TOOLS: list[dict[str, Any]] = [
                 "materials": {"type": "array", "items": {"type": "object"}},
                 "visibility": {"type": "string", "enum": ["public", "reserve"], "default": "reserve"},
                 "routes": {"type": "array", "items": {"type": "object"}},
-                "tasks": {"type": "array", "items": {"type": "object"}},
+                "tasks": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Optional initial tasks; each item may include `points_base` (1..500 publish, 1..100000 admin).",
+                },
                 "dry_run": {"type": "boolean", "default": False},
                 "skip_lean_check": {"type": "boolean", "default": False},
                 "verify_live": {"type": "boolean", "default": True},
@@ -548,6 +598,13 @@ class GoldbachMcpServer:
                     },
                     json_body={"desk": desk, "tasks": tasks},
                 )
+                return False, res
+
+            if name == "goldbach_update_task":
+                task_id = str(args.pop("task_id", "") or "").strip()
+                if not task_id or not args:
+                    return True, {"error": "invalid_arguments", "message": "task_id and at least one field are required"}
+                res = self.client.request("PATCH", f"/api/v1/tasks/{task_id}", json_body=args)
                 return False, res
 
             if name == "goldbach_launch_desk_bundle":

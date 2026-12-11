@@ -602,6 +602,13 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             payload = {"desk": args.desk or "goldbach", "tasks": payload}
         elif args.desk and "desk" not in payload and "problem" not in payload:
             payload["desk"] = args.desk
+        if args.points_base is not None:
+            if isinstance(payload.get("tasks"), list):
+                for item in payload["tasks"]:
+                    if isinstance(item, dict) and "points_base" not in item:
+                        item["points_base"] = args.points_base
+            elif "points_base" not in payload:
+                payload["points_base"] = args.points_base
     else:
         if not (args.desk and args.id and args.statement):
             raise SystemExit("Either --file or (--desk, --id, --statement) is required")
@@ -617,6 +624,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "depends_on": [x.strip() for x in (args.depends_on or "").split(",") if x.strip()],
             "imports": [x.strip() for x in (args.imports or "").split(",") if x.strip()],
             **({"role": args.role} if getattr(args, "role", None) else {}),
+            **({"points_base": args.points_base} if args.points_base is not None else {}),
         }
 
     res = client.request(
@@ -656,6 +664,8 @@ def cmd_task_update(args: argparse.Namespace) -> None:
         patch["role"] = args.role
     if args.source is not None:
         patch["source"] = args.source
+    if args.points_base is not None:
+        patch["points_base"] = args.points_base
     print(json.dumps(client.request("PATCH", f"/api/v1/tasks/{args.task_id}", json_body=patch), indent=2, ensure_ascii=False))
 
 
@@ -983,6 +993,11 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tadd.add_argument("--depends-on", default="")
     p_tadd.add_argument("--imports", default="")
     p_tadd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
+    p_tadd.add_argument(
+        "--points-base",
+        type=int,
+        help="Initial points base (default 1; publish up to 500, admin up to 100000; +1 per 3 min)",
+    )
     p_tadd.add_argument("--skip-lean-check", action="store_true")
     p_tadd.add_argument("--dry-run", action="store_true")
     p_tadd.add_argument("--wait", action="store_true")
@@ -997,6 +1012,7 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tupd.add_argument("--depends-on")
     p_tupd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
     p_tupd.add_argument("--source")
+    p_tupd.add_argument("--points-base", type=int, help="Update initial points base on an open task (admin, 1..100000)")
     p_tupd.set_defaults(func=cmd_task_update)
 
     p_tcls = tsub.add_parser("close", help="Close an open task")

@@ -6,12 +6,13 @@ and `goldbach_cli.mcp_server` (`goldbach-mcp` / `goldbach_cli.py mcp`).
 
 from __future__ import annotations
 
+import graphlib
 import json
 import re
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .v3_control import ApiError, Client, INVISIBLE_CHAR_RE, UnixHTTPConnection
@@ -21,9 +22,13 @@ ROUTE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 TASK_ID_RE = re.compile(r"^L-[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_DESK_SLUG_LENGTH = 32
 MAX_DESK_MATERIALS = 16
+DEFAULT_TASK_POINTS_BASE = 1
+PUBLISH_MAX_TASK_POINTS_BASE = 500
+MAX_TASK_POINTS_BASE = 100_000
 RESERVED_DESK_SLUGS = frozenset({
     "goldbach",
     "verdicts",
+    "cuts",
     "control-plane",
     "activity",
     "platform",
@@ -135,10 +140,16 @@ def validate_desk_spec_local(spec: dict[str, Any]) -> dict[str, Any]:
                 m_zh = _check_text(errors, item.get("zh"), f"materials[{idx}].zh", required=True, max_len=200)
                 m_en = _check_text(errors, item.get("en"), f"materials[{idx}].en", required=True, max_len=200)
                 m_url = str(item.get("url") or "").strip()
+                try:
+                    parsed_url = urlsplit(m_url)
+                except ValueError:
+                    parsed_url = None
                 if (
                     not m_url
                     or len(m_url) > 500
-                    or not (m_url.startswith("https://") or m_url.startswith("http://"))
+                    or parsed_url is None
+                    or parsed_url.scheme.lower() not in ("http", "https")
+                    or not parsed_url.hostname
                     or any(ch.isspace() for ch in m_url)
                     or INVISIBLE_CHAR_RE.search(m_url)
                 ):
@@ -181,7 +192,7 @@ def validate_desk_spec_local(spec: dict[str, Any]) -> dict[str, Any]:
                     errors.append(f"routes[{idx}].feeds: must be a list of route IDs")
                     feeds: list[str] = []
                 else:
-                    feeds = [f.strip() for f in feeds_raw if f.strip()]
+                    feeds = list(dict.fromkeys(f.strip() for f in feeds_raw if f.strip()))
                 routes.append({
                     "id": rid,
                     "title_zh": rt_zh,
@@ -190,10 +201,16 @@ def validate_desk_spec_local(spec: dict[str, Any]) -> dict[str, Any]:
                     "description_en": rd_en,
                     "feeds": feeds,
                 })
+            route_sorter: graphlib.TopologicalSorter[str] = graphlib.TopologicalSorter()
             for rt in routes:
                 for target in rt["feeds"]:
                     if target == rt["id"] or target not in seen_route_ids:
                         errors.append(f"route {rt['id']!r}: invalid feed target {target!r}")
+                route_sorter.add(rt["id"], *[t for t in rt["feeds"] if t != rt["id"] and t in seen_route_ids])
+            try:
+                route_sorter.prepare()
+            except graphlib.CycleError:
+                errors.append("routes: initial routes contain a dependency cycle")
 
     tasks: list[dict[str, Any]] = []
     seen_task_ids: set[str] = set()
@@ -231,6 +248,13 @@ def validate_desk_spec_local(spec: dict[str, Any]) -> dict[str, Any]:
                 t_vis = str(titem.get("visibility") or "public").strip().lower()
                 if t_vis not in ("public", "reserve"):
                     errors.append(f"tasks[{idx}].visibility {t_vis!r}: must be 'public' or 'reserve'")
+                if "points_base" in titem and titem["points_base"] is not None:
+                    pb = titem["points_base"]
+                    if isinstance(pb, bool) or not isinstance(pb, int) or pb < DEFAULT_TASK_POINTS_BASE or pb > MAX_TASK_POINTS_BASE:
+                        errors.append(
+                            f"tasks[{idx}].points_base {pb!r}: must be an integer between "
+                            f"{DEFAULT_TASK_POINTS_BASE} and {MAX_TASK_POINTS_BASE}"
+                        )
                 tasks.append(dict(titem))
 
     normalized_desk: dict[str, Any] = {

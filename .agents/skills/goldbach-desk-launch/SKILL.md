@@ -55,8 +55,8 @@ MCP 服务由 CLI 原生提供（纯 Python 标准库，零外部依赖）：
 | 查看公开与 `reserve` 研究台（`goldbach_list_desks` / `goldbach_get_desk`） | ✅ | ✅ |
 | 预检 & 创建新研究台（`POST /api/v1/desks`，含初始路线） | ✅ | ✅ |
 | 更新动态创建的研究台元数据、切换 `reserve` ↔ `public` | ✅ | ✅ |
-| 在研究台上新建路线（`POST /api/v1/routes`）与发题（`POST /api/v1/tasks`） | ✅ | ✅ |
-| 修改既有静态种子研究台 / 删除研究台（`deleted`） / `skip_lean_check` | ❌（403） | ✅ |
+| 在研究台上新建路线（`POST /api/v1/routes`）与发题（`POST /api/v1/tasks`，初始分 `points_base` 默认 1） | ✅（发题 `points_base` ≤ 500） | ✅（发题/改题 `points_base` ≤ 100000） |
+| 修改既有静态种子研究台 / 事后改题初始分（`PATCH` `points_base`） / 删除研究台（`deleted`） / `skip_lean_check` | ❌（403） | ✅ |
 
 ## 3. 标准 6 步上研究台流程（AI 必须按序执行）
 
@@ -68,12 +68,12 @@ MCP 服务由 CLI 原生提供（纯 Python 标准库，零外部依赖）：
 
 ### Step 2：补齐并确认研究台规格
 与管理员核对以下必填项（缺项时主动起草双语候选并请管理员确认）：
-- `slug`：1–32 字符小写英文单词，以单个连字符分隔（`^[a-z]+(?:-[a-z]+)*$`），不得使用保留名（`goldbach`、`verdicts`、`platform` 等）。
+- `slug`：1–32 字符小写英文单词，以单个连字符分隔（`^[a-z]+(?:-[a-z]+)*$`），不得使用保留名（`goldbach`、`verdicts`、`cuts`、`platform` 等）。
 - `title_zh` / `title_en`：中英双语研究台标题（≤ 160 字）。
 - `question_zh` / `question_en`：中英双语核心猜想问题（≤ 500 字）。
 - `summary_zh` / `summary_en`：中英双语研究简介（≤ 4000 字）。
 - `formula`：首页卡片与抬头展示的简明符号公式（如 `p, p + 2`、`a^n + b^n = c^n`，≤ 200 字）。
-- 可选：`background_zh` / `background_en`、`materials`（`[{zh, en, url}]`，`http(s)://` 链接）、`routes`（初始研究路线列表）、`tasks`（首批 Lean 4 命题，ID 须以 `L-<slug>-` 开头）。
+- 可选：`background_zh` / `background_en`、`materials`（`[{zh, en, url}]`，带有效主机名的 `http(s)://` 链接）、`routes`（无环初始研究路线列表）、`tasks`（首批 Lean 4 命题，ID 须以 `L-<slug>-` 开头；每题可选 `points_base` 初始积分，默认 `1`，`publish` 上限 `500`、`admin` 上限 `100000`，发布后按 `points_base + 每 3 分钟未解 +1` 计分）。
 
 ### Step 3：强制预检（零写入 `dry_run`）
 调用 `goldbach_validate_desk_spec(..., check_server=true)` 或 `goldbach_launch_desk_bundle(..., dry_run=true)`：
