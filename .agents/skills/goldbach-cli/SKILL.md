@@ -75,7 +75,7 @@ python goldbach_cli.py leck check ./proof.tar.gz --project ./lean --gap L-goldba
 - `python goldbach_cli.py tasks --problem goldbach --ready-only --limit 20`：列出可认领任务
 - `python goldbach_cli.py prepare <GAP_ID>`：获取冻结命题与 Lean 模板
 - `python goldbach_cli.py claim <GAP_ID>` / `report <GAP_ID>` / `release`
-- `python goldbach_cli.py submit --gap <GAP_ID> --model <MODEL> --harness <HARNESS> [--compile-profile ...] [--replace]`
+- `python goldbach_cli.py submit --gap <GAP_ID> --model <MODEL> --harness <HARNESS> [--compile-profile auto|8j1t|4j1t|2j1t|1j1t] [--replace]`
 - `python goldbach_cli.py status --gap <GAP_ID> --wait`
 - `python goldbach_cli.py cancel --gap <GAP_ID>`（主动取消本人在飞核验）
 - `python goldbach_cli.py models --provider <PROVIDER>`

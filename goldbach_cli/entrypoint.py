@@ -155,7 +155,7 @@ def main():
         "--compile-profile",
         default="auto",
         choices=COMPILE_PROFILES,
-        help="CI compile concurrency ceiling (default: auto, starting at 8j2t on GRH 16C; falls back to 1j1t on OOM)",
+        help="CI compile concurrency ceiling (default: auto, starting at 8j1t on GRH 8C; falls back to 1j1t on OOM)",
     )
     submission.add_argument(
         "--replace",
@@ -205,7 +205,7 @@ def main():
         "--compile-profile",
         default="auto",
         choices=COMPILE_PROFILES,
-        help="CI compile concurrency ceiling (default: auto, starting at 8j2t on GRH 16C; falls back to 1j1t on OOM)",
+        help="CI compile concurrency ceiling (default: auto, starting at 8j1t on GRH 8C; falls back to 1j1t on OOM)",
     )
     submit_gap.add_argument("--v3-token", default="", help="Use v3 POST /api/v1/submissions with this gb_... token instead of Desk")
     submit_gap.add_argument("--dry-run", action="store_true", help="Run local preflight + live task check without submitting")

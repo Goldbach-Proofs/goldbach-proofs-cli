@@ -323,7 +323,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                 with self.subTest(v3=v3, flags=flags), tempfile.TemporaryDirectory() as tmp:
                     tgz = Path(tmp) / "proof.tar.gz"
                     _make_tar_gz(tgz, {entry: source})
-                    argv = ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--compile-profile", "8j2t"]
+                    argv = ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--compile-profile", "8j1t"]
                     if v3:
                         argv += ["--v3-token", "test-token"]
 
@@ -354,14 +354,14 @@ class ArchiveSubmitTests(unittest.TestCase):
                             self.assertEqual(request.get_header("Content-type"), "application/json")
                             meta = json.loads(request.data)
                             self.assertNotIn("agent", meta)
-                            self.assertEqual(meta["compile_profile"], "8j2t")
+                            self.assertEqual(meta["compile_profile"], "8j1t")
                             self.assertEqual(meta["files"][0]["path"], entry)
                             self.assertEqual(base64.b64decode(meta["files"][0]["content_b64"]), source)
                         else:
                             self.assertEqual(request.get_header("Content-type"), "application/gzip")
                             self.assertEqual(request.data, tgz.read_bytes())
                             meta = {key: values[0] for key, values in parse_qs(url.query).items()}
-                            self.assertEqual(meta["compile_profile"], "8j2t")
+                            self.assertEqual(meta["compile_profile"], "8j1t")
                     else:
                         self.assertTrue(request.full_url.endswith("/api/desk/submit-direct"))
                         body = json.loads(request.data)
@@ -524,7 +524,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                 )
                 buf1 = io.StringIO()
                 with (
-                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "8j2t"]),
+                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "8j1t"]),
                     redirect_stdout(buf1),
                 ):
                     entrypoint.main()

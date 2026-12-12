@@ -79,11 +79,8 @@ HARNESS_NAMES = (
 
 COMPILE_PROFILES = (
     'auto',
-    '8j2t',
     '8j1t',
-    '4j2t',
     '4j1t',
-    '2j2t',
     '2j1t',
     '1j1t',
 )
