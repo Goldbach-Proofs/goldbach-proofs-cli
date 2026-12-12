@@ -168,6 +168,35 @@ class LeckPreflightTests(unittest.TestCase):
                 ],
             )
 
+    def test_prepared_paths_follow_package_symlinks_in_discovery_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project = root / "project"
+            lib = project / ".lake/build/lib/lean"
+            (lib / "ResearchSupport").mkdir(parents=True)
+            (lib / "ResearchSupport/Defs.olean").write_bytes(b"defs")
+            (lib / "Example.olean").write_bytes(b"module")
+            (project / "Example.lean").write_text("import Mathlib\n", encoding="utf-8")
+            pkgs = project / ".lake/packages"
+            pkgs.mkdir()
+            # The target names sort in reverse order to the package aliases.
+            targets = [root / "z", root / "a"]
+            for alias, target in zip(("first", "second"), targets):
+                (target / ".lake/build/lib/lean").mkdir(parents=True)
+                try:
+                    (pkgs / alias).symlink_to(target, target_is_directory=True)
+                except OSError as exc:
+                    self.skipTest(f"directory symlinks unavailable: {exc}")
+            dirs = [lib, *(p / ".lake/build/lib/lean" for p in targets)]
+            (dirs[1] / "Mathlib.olean").write_bytes(b"mathlib")
+            built = leck_preflight.build_prepared_manifest(project, "Example")
+            self.assertIsNotNone(built)
+            assert built is not None
+            manifest, olean_dirs, missing = built
+            self.assertEqual(missing, [])
+            self.assertEqual(olean_dirs, dirs)
+            self.assertEqual(manifest["baseline"]["search_path"], list(map(str, dirs)))
+
     def test_run_leck_preflight_enforces_axiom_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             lean_dir = Path(tmp) / "lean"
