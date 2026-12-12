@@ -9,6 +9,7 @@ Supports:
 
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import io
@@ -26,7 +27,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
-from .config import SITE, authenticated_login, infer_problem_for_gap
+from .config import SITE, authenticated_login, infer_problem_for_gap, submission_telemetry
 from .http_auth import DeskRefusal, NoRedirect, desk, ensure_contributor_pass
 
 MAX_FILE_BYTES = 128 * 1024
@@ -414,8 +415,9 @@ def submit_gap_archive(args: Any) -> int:
         return 0
 
     compile_profile = getattr(args, "compile_profile", "auto") or "auto"
+    telemetry = submission_telemetry(args)
     if args.v3_token:
-        qs_params = {
+        metadata = {
             "task_id": gap_id,
             "kind": kind,
             "model": args.model,
@@ -423,17 +425,27 @@ def submit_gap_archive(args: Any) -> int:
             "harness_version": args.harness_version,
         }
         if compile_profile != "auto":
-            qs_params["compile_profile"] = compile_profile
-        qs = urllib.parse.urlencode(qs_params)
-        url = f"{SITE}/api/v1/submissions?{qs}"
-        payload = source.read_bytes() if (source.is_file() and source.name.lower().endswith((".tar.gz", ".tgz"))) else gbdl_bytes
+            metadata["compile_profile"] = compile_profile
+        url = f"{SITE}/api/v1/submissions"
+        if telemetry:
+            payload = json.dumps({
+                **metadata,
+                **telemetry,
+                "files": [{"path": path, "content_b64": base64.b64encode(raw).decode("ascii")}
+                          for path, raw in files.items()],
+            }).encode("utf-8")
+            content_type = "application/json"
+        else:
+            url += "?" + urllib.parse.urlencode(metadata)
+            payload = source.read_bytes() if (source.is_file() and source.name.lower().endswith((".tar.gz", ".tgz"))) else gbdl_bytes
+            content_type = "application/gzip"
         req = urllib.request.Request(
             url,
             data=payload,
             method="POST",
             headers={
                 "Authorization": f"Bearer {args.v3_token.strip()}",
-                "Content-Type": "application/gzip",
+                "Content-Type": content_type,
                 "Content-Length": str(len(payload)),
             },
         )
@@ -507,6 +519,7 @@ def submit_gap_archive(args: Any) -> int:
             "model": args.model,
             "harness": args.harness,
             "harness_version": args.harness_version,
+            **telemetry,
         },
     }
     if len(manifest) > 1:

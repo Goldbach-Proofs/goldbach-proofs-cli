@@ -9,6 +9,7 @@
 - 提供 `command()`、`save()`、`load_lease()`、`current_branch()`、`authenticated_login()`、`infer_problem_for_gap()` 等共用基础函数。
 """
 
+import argparse
 import json
 import os
 import re
@@ -210,6 +211,39 @@ def infer_problem_for_gap(requested, problem):
         except (OSError, ValueError):
             pass
     return "goldbach"
+
+
+TELEMETRY_FIELDS = ("reasoning_effort", "token_usage", "task_time_ms")
+
+
+def _telemetry_count(value: str) -> int | None:
+    if value == "unknown":
+        return None
+    if re.fullmatch(r"[0-9]+", value):
+        digits = value.lstrip("0") or "0"
+        if len(digits) <= 19 and (count := int(digits)) < 2**63:
+            return count
+    raise argparse.ArgumentTypeError("expected an integer from 0 to 9223372036854775807 or 'unknown'")
+
+
+def add_telemetry_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=("none", "minimal", "low", "medium", "high", "xhigh", "max", "unknown"),
+        default=argparse.SUPPRESS,
+        help="Model reasoning effort; pass 'unknown' to send null",
+    )
+    parser.add_argument("--token-usage", type=_telemetry_count, default=argparse.SUPPRESS,
+                        help="Non-negative token count, or 'unknown' to send null")
+    parser.add_argument("--task-time-ms", type=_telemetry_count, default=argparse.SUPPRESS,
+                        help="Non-negative task duration in milliseconds, or 'unknown' to send null")
+
+
+def submission_telemetry(args: argparse.Namespace) -> dict:
+    telemetry = {key: vars(args)[key] for key in TELEMETRY_FIELDS if key in vars(args)}
+    if telemetry.get("reasoning_effort") == "unknown":
+        telemetry["reasoning_effort"] = None
+    return telemetry
 
 
 def normalize_identifier(value, name):

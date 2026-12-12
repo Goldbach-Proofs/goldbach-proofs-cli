@@ -69,6 +69,55 @@ class V3ControlTests(unittest.TestCase):
         self.assertIn("login", buf.getvalue())
         self.assertIn("--token", buf.getvalue())
 
+    def test_v3_submit_telemetry_and_content_types(self) -> None:
+        entry = "lean/Conjectures/Goldbach/Demo.lean"
+        source = b"import Mathlib\n"
+        flags = ["--reasoning-effort", "unknown", "--token-usage", "0", "--task-time-ms", str(2**63 - 1)]
+        cases = (
+            ({entry: source}, [], "application/json"),
+            ({entry: source}, flags, "application/json"),
+            ({entry: source, "Helper.lean": source}, [], "application/gzip"),
+            ({entry: source, "Helper.lean": source}, flags, None),
+            ({entry: source.ljust(256 * 1024 + 1)}, flags, None),
+        )
+        for files, extra, content_type in cases:
+            with (
+                self.subTest(lengths=[len(data) for data in files.values()], extra=extra),
+                patch.object(v3_control, "build_client", return_value=v3_control.Client("https://test.example")),
+                patch.object(v3_control, "collect_submission_files", return_value=files),
+                patch.object(v3_control, "record_local_submission"),
+                patch.object(v3_control, "urlopen") as urlopen,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                response = urlopen.return_value.__enter__.return_value
+                response.status = 200
+                response.headers = {"Content-Type": "application/json"}
+                response.read.return_value = json.dumps({"target_file": entry, "submission_id": "demo"}).encode()
+                argv = ["submit", "L-goldbach-demo", "unused", "--skip-preflight"] + extra
+                if content_type is None:
+                    with self.assertRaisesRegex(SystemExit, "telemetry.*JSON"):
+                        v3_control.main(argv)
+                    self.assertEqual(urlopen.call_count, 3)
+                    continue
+                v3_control.main(argv)
+                self.assertEqual(urlopen.call_count, 4)
+                request = urlopen.call_args.args[0]
+                self.assertIn("/api/v1/submissions", request.full_url)
+                self.assertEqual(request.get_header("Content-type"), content_type)
+                if content_type == "application/json":
+                    expected = {
+                        "task_id": "L-goldbach-demo", "kind": "prove", "model": "unknown",
+                        "harness": "custom-agent", "harness_version": "",
+                        "files": [{"path": entry, "content": source.decode()}],
+                    }
+                    if extra:
+                        expected.update(reasoning_effort=None, token_usage=0, task_time_ms=2**63 - 1)
+                    self.assertEqual(json.loads(request.data), expected)
+                else:
+                    self.assertEqual(request.data[:2], b"\x1f\x8b")
+                    self.assertNotIn("reasoning_effort", request.full_url)
+
     def test_v3_dispatch_task_add_from_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tasks_file = Path(tmp) / "tasks.json"
