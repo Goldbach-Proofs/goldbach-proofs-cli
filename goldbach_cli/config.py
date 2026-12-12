@@ -91,7 +91,7 @@ COMPILE_PROFILES = (
 REPO = "CGandGameEngineLearner/goldbach-proofs"
 
 
-SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach").rstrip("/")
+SITE = os.environ.get("GOLDBACH_SITE", "https://www.goldbach.tech").rstrip("/")
 
 
 GAP_ID = re.compile(r"L-[a-z0-9]+(?:-[a-z0-9]+)*")
