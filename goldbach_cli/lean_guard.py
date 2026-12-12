@@ -72,27 +72,33 @@ MAX_PROOF_BYTES = 128 * 1024
 MAX_SUBDIR_DEPTH = 3
 
 
-def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_theorem=True):
-    if not lean_bytes:
+def _check_proof_size(size):
+    if not size:
         raise SystemExit("REFUSED: the proof file is empty.")
-    if len(lean_bytes) > MAX_PROOF_BYTES:
+    if size > MAX_PROOF_BYTES:
         raise SystemExit(
             f"REFUSED: the proof file exceeds {MAX_PROOF_BYTES} bytes (128 KiB). "
             "Split larger proofs into helper modules under <entry>/ and upload as a structured archive via `submit-gap`."
         )
+
+
+def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_theorem=True):
+    _check_proof_size(len(lean_bytes))
     try:
         text = lean_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise SystemExit("REFUSED: the proof file is not valid UTF-8 text.") from None
     if "\0" in text:
         raise SystemExit("REFUSED: the proof file holds a NUL byte.")
-    if _GUARD_CONTROL.search(text.replace("\r\n", "\n").replace("\n", "")):
+    if "\r" in text:
+        raise SystemExit("REFUSED: the proof file must use LF line endings. Convert CRLF to LF and recommit.")
+    if _GUARD_CONTROL.search(text.replace("\n", "")):
         raise SystemExit("REFUSED: the proof file holds control characters.")
     if _GUARD_INVISIBLE.search(text):
         raise SystemExit("REFUSED: the proof file holds invisible or direction-changing characters.")
 
     allowed = set(gap.get("imports") or ())
-    lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
+    lines = text.split("\n")
     idx = 0
     while idx < len(lines):
         line = lines[idx]
@@ -153,7 +159,13 @@ def read_submission_sources(repo_root, base, head, gap, kind):
     changes = {path: meta.split() for meta, path in zip(fields[::2], fields[1::2])}
     entry = gap["file"]
     if len(changes) == 1 and entry in changes and changes[entry][-1] == "A":
-        source = (repo_root / entry).read_bytes()
+        # A clean checkout may still differ from the commit (e.g. text eol=crlf).
+        # Hash, validate and upload the same blob as the multi-file path.
+        _, mode, _, blob, _ = changes[entry]
+        if mode not in ("100644", "100755"):
+            raise SystemExit(f"Unexpected file mode for proof: {entry!r}")
+        _check_proof_size(int(subprocess.check_output(["git", "cat-file", "-s", blob], cwd=repo_root)))
+        source = subprocess.check_output(["git", "cat-file", "blob", blob], cwd=repo_root)
         local_check_proof(source, gap, repo_root)
         return {entry: source}
     if kind not in ("prove", "refute") or entry not in changes or not 2 <= len(changes) <= 128:
