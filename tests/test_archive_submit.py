@@ -266,6 +266,49 @@ class ArchiveSubmitTests(unittest.TestCase):
                     entrypoint.main()
             self.assertIn("refute target mismatch", str(ctx.exception))
 
+    def test_single_file_uses_committed_source_on_crlf_checkout(self) -> None:
+        entry = "lean/Conjectures/Goldbach/Example.lean"
+        module = "Conjectures.Goldbach.Example"
+        gap = {"file": entry, "module": module, "imports": []}
+        source = f"import Mathlib\ntheorem {module} : True := trivial\n".encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo).strip()
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            (repo / ".gitattributes").write_bytes(b"*.lean text eol=crlf\n")
+            git("add", ".gitattributes")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD").decode()
+            work_file = repo / entry
+            work_file.parent.mkdir(parents=True)
+            work_file.write_bytes(source.replace(b"\n", b"\r\n"))
+            git("add", entry)
+            git("commit", "-q", "-m", "add proof")
+            head = git("rev-parse", "HEAD").decode()
+            self.assertEqual(git("status", "--porcelain"), b"")
+            self.assertIn(b"\r\n", work_file.read_bytes())
+            blob = subprocess.check_output(["git", "cat-file", "blob", f"{head}:{entry}"], cwd=repo)
+            self.assertEqual(blob, source)
+            self.assertEqual(lean_guard.read_submission_sources(repo, base, head, gap, "prove"),
+                             {entry: blob})
+
+            # A sparse checkout can legitimately omit the file from disk.
+            git("update-index", "--skip-worktree", entry)
+            work_file.unlink()
+            self.assertEqual(git("status", "--porcelain"), b"")
+            self.assertEqual(lean_guard.read_submission_sources(repo, base, head, gap, "prove"),
+                             {entry: blob})
+
+    def test_guard_rejects_crlf_in_committed_proof(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "LF"):
+            lean_guard.local_check_proof(b"import Mathlib\r\ntheorem exampleOk : True := trivial\r\n",
+                                         {"imports": []}, Path("."))
+
     def test_lean_guard_allows_multi_file_refute_and_rejects_cut(self) -> None:
         module = "Conjectures.Cuts.Refute0123456789abcdef01234567"
         entry = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567.lean"
