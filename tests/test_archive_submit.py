@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import gzip
 import io
 import json
@@ -10,11 +11,12 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from unittest.mock import patch
 
-from goldbach_cli import archive_submit, entrypoint, lean_guard
+from goldbach_cli import archive_submit, entrypoint, lean_guard, submissions
 
 
 def _make_tar_gz(path: Path, files: dict[str, bytes]) -> None:
@@ -299,6 +301,158 @@ class ArchiveSubmitTests(unittest.TestCase):
             self.assertEqual(set(got.keys()), set(files.keys()))
             with self.assertRaises(SystemExit):
                 lean_guard.read_submission_sources(repo, base, head, gap, "cut")
+
+    def test_submit_gap_telemetry_in_http_payloads(self) -> None:
+        module = "Conjectures.Cuts.Task43eedbd602c52072bc2f63c4"
+        entry = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4.lean"
+        source = f"import Mathlib\ntheorem {module} : True := trivial\n".encode()
+        gap = {"module": module, "file": entry, "statement": "True"}
+        fields = {"reasoning_effort", "token_usage", "task_time_ms"}
+        cases = [
+            ([], {}),
+            (["--reasoning-effort", "high", "--token-usage", "0", "--task-time-ms", "42"],
+             {"reasoning_effort": "high", "token_usage": 0, "task_time_ms": 42}),
+            (["--reasoning-effort", "unknown", "--token-usage", "unknown", "--task-time-ms", "unknown"],
+             dict.fromkeys(fields)),
+            (["--task-time-ms", "0"], {"task_time_ms": 0}),
+            (["--token-usage", str(2**63 - 1), "--task-time-ms", str(2**63 - 1)],
+             {"token_usage": 2**63 - 1, "task_time_ms": 2**63 - 1}),
+        ]
+        for v3 in (False, True):
+            for flags, expected in cases:
+                with self.subTest(v3=v3, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                    tgz = Path(tmp) / "proof.tar.gz"
+                    _make_tar_gz(tgz, {entry: source})
+                    argv = ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--compile-profile", "8j2t"]
+                    if v3:
+                        argv += ["--v3-token", "test-token"]
+
+                    def open_request(request, timeout):
+                        if request.full_url.endswith("/api/desk/prepare-task"):
+                            return io.BytesIO(json.dumps({"gap": gap}).encode())
+                        return io.BytesIO(b'{"already_received": true}')
+
+                    with (
+                        patch("sys.argv", argv + flags),
+                        patch("goldbach_cli.archive_submit._http_json", return_value=(200, {"gap": gap})),
+                        patch("goldbach_cli.archive_submit._resolve_handle", return_value="alice"),
+                        patch("goldbach_cli.archive_submit.ensure_contributor_pass", return_value="test-pass"),
+                        patch("urllib.request.build_opener") as build_opener,
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(io.StringIO()),
+                    ):
+                        opener = build_opener.return_value
+                        opener.open.side_effect = open_request
+                        entrypoint.main()
+
+                    request = opener.open.call_args.args[0]
+                    self.assertEqual(request.get_method(), "POST")
+                    if v3:
+                        url = urlsplit(request.full_url)
+                        self.assertTrue(url.path.endswith("/api/v1/submissions"))
+                        if expected:
+                            self.assertEqual(request.get_header("Content-type"), "application/json")
+                            meta = json.loads(request.data)
+                            self.assertNotIn("agent", meta)
+                            self.assertEqual(meta["compile_profile"], "8j2t")
+                            self.assertEqual(meta["files"][0]["path"], entry)
+                            self.assertEqual(base64.b64decode(meta["files"][0]["content_b64"]), source)
+                        else:
+                            self.assertEqual(request.get_header("Content-type"), "application/gzip")
+                            self.assertEqual(request.data, tgz.read_bytes())
+                            meta = {key: values[0] for key, values in parse_qs(url.query).items()}
+                            self.assertEqual(meta["compile_profile"], "8j2t")
+                    else:
+                        self.assertTrue(request.full_url.endswith("/api/desk/submit-direct"))
+                        body = json.loads(request.data)
+                        self.assertFalse(fields.intersection(body))
+                        meta = body["agent"]
+                    self.assertEqual(meta["model"], "m1")
+                    self.assertEqual({key: meta[key] for key in fields.intersection(meta)}, expected)
+
+    def test_submit_gap_rejects_invalid_telemetry(self) -> None:
+        for flag, value in (
+            ("--reasoning-effort", "extreme"),
+            ("--token-usage", "-1"),
+            ("--token-usage", "1.5"),
+            ("--task-time-ms", "-1"),
+            ("--task-time-ms", "NaN"),
+            ("--token-usage", str(2**63)),
+            ("--task-time-ms", str(2**63)),
+        ):
+            with (
+                self.subTest(flag=flag, value=value),
+                patch("sys.argv", ["goldbach_cli.py", "submit-gap", "unused.tar.gz", flag, value]),
+                patch("goldbach_cli.entrypoint.submit_gap_archive") as submit,
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as failure,
+            ):
+                entrypoint.main()
+            submit.assert_not_called()
+            self.assertEqual(failure.exception.code, 2)
+            self.assertIn(f"argument {flag}:", err.getvalue())
+
+    def test_legacy_submit_telemetry_and_same_head_retry(self) -> None:
+        file = "lean/Conjectures/Goldbach/Demo.lean"
+        head = "a" * 40
+        base_agent = {"model": "demo", "harness": "codex", "harness_version": "v1"}
+        telemetry = {"reasoning_effort": "high", "token_usage": None, "task_time_ms": 0}
+        flags = ["--reasoning-effort", "high", "--token-usage", "unknown", "--task-time-ms", "0"]
+        for private in (False, True):
+            with self.subTest(private=private), tempfile.TemporaryDirectory() as tmp:
+                lease = Path(tmp) / "goldbach-lease.json"
+                state = {"branch": "proof", "handle": "alice", "base": "base", "token": "fake-token",
+                         "gap": {"id": "L-goldbach-demo", "file": file}}
+                lease.write_text(json.dumps(state), encoding="utf-8")
+                pr = {"state": "open", "user": {"login": "alice"}, "head": {"sha": head},
+                      "base": {"ref": "main", "repo": {"full_name": submissions.REPO, "default_branch": "main"}},
+                      "changed_files": 1}
+                argv = ["goldbach_cli.py", "submit", "--model", "DEMO", "--harness", "codex",
+                        "--harness-version", "V1", "--force-model"] + ([] if private else ["7"])
+
+                def run(extra):
+                    with patch("sys.argv", argv + extra):
+                        entrypoint.main()
+
+                with (
+                    patch.dict("os.environ", {}, clear=True),
+                    patch.object(entrypoint, "command", return_value=tmp),
+                    patch.object(submissions, "current_branch", return_value="proof"),
+                    patch.object(submissions, "authenticated_login", return_value="alice"),
+                    patch.object(submissions, "command", side_effect=lambda *args: {
+                        "status": "", "rev-parse": tmp if args[-1] == "--show-toplevel" else head,
+                        "api": json.dumps(pr),
+                    }[args[1]]),
+                    patch.object(submissions.subprocess, "check_output", return_value=f"A\0{file}\0"),
+                    patch.object(submissions.subprocess, "run"),
+                    patch.object(submissions, "read_submission_sources", return_value={file: b"lean"}),
+                    patch.object(submissions, "ensure_contributor_pass", return_value="fake-pass"),
+                    patch.object(entrypoint, "lint_model_id", return_value=([], [], None)),
+                    patch("urllib.request.build_opener") as build_opener,
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    opener = build_opener.return_value.open
+                    opener.side_effect = lambda *a, **kw: io.BytesIO(
+                        b'{"submission_id":"demo","already_received":true}'
+                    )
+                    for extra, expected in (([], base_agent), (flags, base_agent | telemetry), ([], base_agent | telemetry)):
+                        run(extra)
+                        request = opener.call_args.args[0]
+                        self.assertTrue(request.full_url.endswith("/api/desk/submit"))
+                        self.assertEqual(request.get_header("Content-type"), "application/json")
+                        body = json.loads(request.data)
+                        self.assertEqual(body["agent"], expected)
+                        self.assertFalse(telemetry.keys() & body.keys())
+                        state = json.loads(lease.read_text(encoding="utf-8"))
+                        self.assertEqual(state["agent"], expected)
+                        if not extra and expected == base_agent:
+                            state.pop("submitted_head")  # Start a fresh submission with telemetry.
+                        state.pop("requested")  # Simulate an incomplete final step on retry.
+                        lease.write_text(json.dumps(state), encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, "metadata is frozen"):
+                        run(["--reasoning-effort", "unknown"])
+                    self.assertEqual(opener.call_count, 3)
 
     def test_submit_gap_inflight_resubmit_rotates_token_and_supports_cancel(self) -> None:
         from goldbach_cli.http_auth import DeskRefusal

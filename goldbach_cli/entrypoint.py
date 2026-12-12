@@ -24,12 +24,14 @@ from .config import (
     HARNESS_NAMES,
     LEASE_TOKEN,
     RELEASE_REASONS,
+    add_telemetry_arguments,
     authenticated_login,
     command,
     infer_problem_for_gap,
     load_lease,
     normalize_identifier,
     pending_claim_path,
+    submission_telemetry,
 )
 from .http_auth import desk, ensure_contributor_pass, post_control_plane_hard_flag, release_quietly
 from .models import fetch_models, lint_model_id, print_models
@@ -148,6 +150,7 @@ def main():
     submission.add_argument("--harness", required=True,
                             choices=HARNESS_NAMES)
     submission.add_argument("--harness-version", default="unknown", help="tool version, when known")
+    add_telemetry_arguments(submission)
     submission.add_argument(
         "--compile-profile",
         default="auto",
@@ -197,6 +200,7 @@ def main():
     submit_gap.add_argument("--model", default="unknown", help="Canonical model ID (e.g. gpt-6.2-sol)")
     submit_gap.add_argument("--harness", default="unknown", help="Harness name (e.g. github-copilot-cli)")
     submit_gap.add_argument("--harness-version", default="unknown")
+    add_telemetry_arguments(submit_gap)
     submit_gap.add_argument(
         "--compile-profile",
         default="auto",
@@ -465,6 +469,7 @@ def main():
             parser.error("; ".join(errors) + " (pass --force-model only if intentional)")
         for warning in warnings:
             print(warning, file=sys.stderr)
+        agent.update(submission_telemetry(args))
         if args.pr is None:
             submit_private(
                 path, state, agent,

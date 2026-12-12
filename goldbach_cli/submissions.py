@@ -23,6 +23,7 @@ from pathlib import Path
 from .config import (
     LEASE_TOKEN,
     REPO,
+    TELEMETRY_FIELDS,
     _RETRYABLE_STATUS,
     authenticated_login,
     command,
@@ -227,6 +228,13 @@ def open_pr(state):
                         "--title", title, "--body-file", str(path)], check=True)
 
 
+def _retry_agent(state, head, agent):
+    if agent is None or state.get("submitted_head") != head:
+        return agent
+    saved = state.get("agent") or {}
+    return {**{key: saved[key] for key in TELEMETRY_FIELDS if key in saved}, **agent}
+
+
 def submit_private(
     path,
     state,
@@ -265,6 +273,7 @@ def submit_private(
     existing_req = state.get("requested")
     profile_changed = state.get("compile_profile", "auto") != (compile_profile or "auto")
     wants_replace = bool(replace) or profile_changed or bool(state.get("cancelled"))
+    agent = _retry_agent(state, head, agent)
     if state.get("submitted_head") == head and state.get("agent") != agent and not wants_replace:
         raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values (or pass --replace).")
     if (
@@ -512,6 +521,7 @@ def submit(path, state, number, agent=None):
         or pr["changed_files"] != 1
     ):
         raise SystemExit("The PR must be yours, open, based on the Goldbach default branch, and match this one-file checkout.")
+    agent = _retry_agent(state, head, agent)
     if state.get("submitted_head") == head and state.get("agent") != agent:
         raise SystemExit("Agent metadata is frozen for this submitted head; retry with the same values.")
     if state.get("requested") == {"pr": number, "head": head}:

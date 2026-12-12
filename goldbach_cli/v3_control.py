@@ -25,6 +25,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from .config import COMPILE_PROFILES, add_telemetry_arguments, submission_telemetry
+
 DEFAULT_URL = "https://www.goldbach.tech"
 
 IMPORT_LINE_RE = re.compile(r"^\s*import\s+([A-Za-z0-9_.]+)\s*$")
@@ -531,7 +533,10 @@ def cmd_submit(args: argparse.Namespace) -> None:
             raise SystemExit(1)
 
     compile_profile = getattr(args, "compile_profile", "auto") or "auto"
+    telemetry = submission_telemetry(args)
     if len(files) > 1 or sum(len(v) for v in files.values()) > 256 * 1024:
+        if telemetry:
+            raise SystemExit("v3 submit telemetry requires JSON (one file up to 256 KiB); omit telemetry flags to submit as gzip.")
         gz_payload = pack_gbdl_v2(files)
         params = {
             "task_id": args.task_id,
@@ -556,6 +561,7 @@ def cmd_submit(args: argparse.Namespace) -> None:
             "model": args.model,
             "harness": args.harness,
             "harness_version": args.harness_version,
+            **telemetry,
             "files": [
                 {"path": rel, "content": raw.decode("utf-8")}
                 for rel, raw in sorted(files.items())
@@ -1049,9 +1055,8 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_sub.add_argument("--kind", default="prove", choices=["prove", "refute", "cut"])
     p_sub.add_argument("--model", default="unknown")
     p_sub.add_argument("--harness", default="custom-agent")
-    from .config import COMPILE_PROFILES
-
     p_sub.add_argument("--harness-version", default="")
+    add_telemetry_arguments(p_sub)
     p_sub.add_argument("--compile-profile", default="auto", choices=COMPILE_PROFILES)
     p_sub.add_argument("--skip-preflight", action="store_true")
     p_sub.add_argument("--wait", action="store_true", help="Wait until verification finishes")
