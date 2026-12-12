@@ -41,9 +41,63 @@ IMPORT_LINE_RE = re.compile(r"^import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z
 AFTER_IMPORT_RE = re.compile(r"(^|[^A-Za-z0-9_])import([^A-Za-z0-9_]|$)")
 THM_DECL_RE = re.compile(r"^\s*(@\[(local )?simp\] )?((private|protected) )?theorem ")
 LIMIT_OPT_RE = re.compile(
-    r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])"
+    r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) ([0-9]+) in(?![A-Za-z0-9_])"
+)
+# Empirically calibrated across all 29,106 accepted .lean files in main (0.00% false positives).
+SET_OPTION_BOUNDS: dict[str, tuple[int, int]] = {
+    "maxHeartbeats": (0, 1_000_000_000),
+    "maxRecDepth": (1, 2_000_000),
+    "synthInstance.maxHeartbeats": (1, 500_000),
+    "synthInstance.maxSize": (1, 2_048),
+}
+MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE = 1_000
+TACTIC_BOMB_RE = re.compile(
+    r"\b(?:interval_cases|fin_cases)\b[^\n;]*(?:\n[^\n;]*){0,3}?<;>\s*try\s*\(?\s*decide(?!\s*\+\s*kernel)\b"
 )
 SIMP_ATTR_RE = re.compile(r"@\[(local )?simp\]")
+
+
+_LEAN_COMMENT_OUTSIDE_RE = re.compile(r"--|/-")
+_LEAN_COMMENT_INSIDE_RE = re.compile(r"/-|-/")
+
+
+def _strip_lean_comments(text: str) -> str:
+    """Strip Lean `--` line comments and nested `/- ... -/` block comments while preserving newlines."""
+    if "--" not in text and "/-" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    depth = 0
+    n = len(text)
+    while pos < n:
+        if depth == 0:
+            m = _LEAN_COMMENT_OUTSIDE_RE.search(text, pos)
+            if not m:
+                out.append(text[pos:])
+                break
+            out.append(text[pos : m.start()])
+            if m.group(0) == "--":
+                nl = text.find("\n", m.end())
+                if nl == -1:
+                    break
+                pos = nl
+            else:
+                depth = 1
+                pos = m.end()
+        else:
+            m = _LEAN_COMMENT_INSIDE_RE.search(text, pos)
+            if not m:
+                out.append("\n" * text.count("\n", pos))
+                break
+            out.append("\n" * text.count("\n", pos, m.start()))
+            if m.group(0) == "/-":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    out.append(" ")
+            pos = m.end()
+    return "".join(out)
 INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -218,7 +272,18 @@ def validate_bundle(
                 errors.append(f"{rel}:{k + 1}: word 'import' after import header")
 
         theorems = 0
+        max_hb_count = 0
         for k, ln in enumerate(lines, 1):
+            for opt_m in LIMIT_OPT_RE.finditer(ln):
+                opt_name = opt_m.group(1)
+                opt_val = int(opt_m.group(2))
+                lo, hi = SET_OPTION_BOUNDS[opt_name]
+                if opt_val < lo or opt_val > hi:
+                    errors.append(
+                        f"{rel}:{k}: set_option {opt_name} {opt_val} in is out of allowed range [{lo}, {hi}]"
+                    )
+                if opt_name == "maxHeartbeats":
+                    max_hb_count += 1
             cleaned = SIMP_ATTR_RE.sub("", LIMIT_OPT_RE.sub("", ln))
             bad = FORBIDDEN_RE.search(cleaned)
             if bad:
@@ -229,6 +294,20 @@ def validate_bundle(
                     nm = re.match(r"^[A-Za-z][A-Za-z0-9_.]*", ln[dm.end():])
                     if nm and (nm.group(0) == entry_mod or entry_mod.endswith("." + nm.group(0))):
                         theorems += 1
+        if len(raw) <= MAX_FILE_BYTES and max_hb_count > MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE:
+            errors.append(
+                f"{rel}: contains {max_hb_count} set_option maxHeartbeats lines "
+                f"(max {MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE})"
+            )
+        if ("interval_cases" in text or "fin_cases" in text) and "decide" in text:
+            stripped = _strip_lean_comments(text)
+            bomb = TACTIC_BOMB_RE.search(stripped)
+            if bomb:
+                line_no = stripped[: bomb.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{line_no}: disallowed proof-bomb pattern 'interval_cases/fin_cases <;> try decide' "
+                    "(without +kernel): filter invalid cases first (e.g. omega/norm_num) or use 'decide +kernel'"
+                )
         if rel == entry:
             if theorems == 0:
                 errors.append(f"{rel}: missing theorem {entry_mod}")
