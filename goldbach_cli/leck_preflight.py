@@ -348,7 +348,10 @@ def discover_lake_olean_dirs(lean_dir: Path) -> list[Path]:
         for p in sorted(pkgs.glob("*/.lake/build/lib/lean")):
             if p.is_dir():
                 dirs.append(p)
-    return dirs
+    # Keep package precedence from the lexical paths. Resolve each directory
+    # once so every .olean lookup need not cross a mount to follow a symlink
+    # (e.g. a WSL checkout on /mnt/c with packages in the Linux filesystem).
+    return [d.resolve() for d in dirs]
 
 
 def _parse_imports(lean_file: Path) -> list[str]:
