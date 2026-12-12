@@ -187,7 +187,17 @@ def current_branch():
 
 
 def authenticated_login():
-    return command("gh", "api", "user", "--jq", ".login")
+    args = ("gh", "api", "user", "--jq", ".login")
+    try:
+        return command(*args)
+    except subprocess.CalledProcessError as error:
+        # Retry only this read-only GET if the connection closed before a reply.
+        stderr = error.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        if error.returncode != 1 or not re.fullmatch(r'Get "[^"\r\n]+": (?:unexpected )?EOF', stderr.strip()):
+            raise
+        return command(*args)
 
 
 def infer_problem_for_gap(requested, problem):
