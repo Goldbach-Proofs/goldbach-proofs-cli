@@ -15,7 +15,6 @@ import struct
 import subprocess
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from .config import SITE
 from .http_auth import NoRedirect, staging_auth_header
@@ -108,13 +107,12 @@ def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_
         listed_ok = mod in allowed or (
             "ResearchSupport.GRH" in allowed and mod.startswith("ResearchSupport.GRHSource.")
         )
-        community_ok = (
-            bool(_COMMUNITY_MODULE.fullmatch(mod))
+        if not (mod in bundle_modules or base_ok or listed_ok) and not (
+            _COMMUNITY_MODULE.fullmatch(mod)
             and mod != gap.get("module")
             and not (bundle_modules and mod.startswith(gap["module"] + "."))
-            and (repo_root / "lean" / Path(*mod.split("."))).with_suffix(".lean").is_file()
-        )
-        if not (mod in bundle_modules or base_ok or listed_ok or community_ok):
+            and _has_community_source(repo_root, mod)
+        ):
             raise SystemExit(
                 f"REFUSED: line {idx + 1}: import {mod} is not allowed "
                 "(use Mathlib, the pinned GRH modules, modules permitted by gap.imports, "
@@ -142,6 +140,28 @@ def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_
             theorems += 1
     if require_theorem and theorems == 0:
         raise SystemExit("REFUSED: the file holds no theorem declaration.")
+
+
+def _has_community_source(repo_root, mod):
+    path = "lean/" + mod.replace(".", "/") + ".lean"
+    if (repo_root / path).is_file():
+        return True
+
+    # submit_private requires a clean checkout. An existing community module
+    # outside the sparse cone can be tracked but absent on disk. Only accept
+    # an exact, stage-zero regular file with the skip-worktree tag (S).
+    try:
+        entry = subprocess.check_output(
+            ["git", "ls-files", "-t", "--stage", "-z", "--", path],
+            cwd=repo_root, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    meta, _, name = entry.partition(b"\t")
+    return (
+        name == path.encode("ascii") + b"\0"
+        and re.fullmatch(rb"S 100(?:644|755) [0-9a-f]+ 0", meta) is not None
+    )
 
 
 def read_submission_sources(repo_root, base, head, gap, kind):
