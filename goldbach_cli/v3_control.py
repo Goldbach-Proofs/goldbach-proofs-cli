@@ -18,6 +18,7 @@ import socket
 import struct
 import sys
 import time
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -281,6 +282,11 @@ def local_preflight(
     total = sum(len(v) for v in files.values())
     if total > max_bundle:
         errors.append(f"total size {total} exceeds {max_bundle}")
+    max_decompressed = policy_doc.get("max_bundle_decompressed_bytes")
+    if max_decompressed is not None and (len(files) > 1 or total > 256 * 1024):
+        gbdl_size = 9 + total + sum(40 + len(path.encode("utf-8")) for path in files)
+        if gbdl_size > int(max_decompressed):
+            errors.append(f"decompressed GBDL size {gbdl_size} exceeds {max_decompressed} bytes")
 
     entry_prefix = entry_file[:-len(".lean")] + "/" if entry_file.endswith(".lean") else ""
     bundle_mods = {
@@ -298,7 +304,8 @@ def local_preflight(
             continue
         if len(raw) > max_file:
             errors.append(
-                f"{relpath}: exceeds {max_file} bytes (128 KiB); split into helper modules under {entry_prefix or '<entry>/'}"
+                f"{relpath}: exceeds {max_file} bytes ({max_file // 1024} KiB); "
+                f"split into helper modules under {entry_prefix or '<entry>/'}"
             )
         if relpath != entry_file and entry_prefix and relpath.startswith(entry_prefix):
             sub = relpath[len(entry_prefix):]
@@ -363,23 +370,18 @@ def local_preflight(
 
     if len(bundle_mods) > 1 and entry_file in files and Path(entry_file).parts[:1] == ("lean",):
         entry_mod = ".".join(Path(entry_file).with_suffix("").parts[1:])
-        visiting: set[str] = set()
-        done: set[str] = set()
-
-        def _visit(node: str) -> None:
-            if node in visiting:
-                errors.append(f"import cycle involving {node}")
-                return
-            if node in done:
-                return
-            visiting.add(node)
-            for dep in local_imports.get(node, ()):
-                _visit(dep)
-            visiting.remove(node)
-            done.add(node)
-
-        _visit(entry_mod)
-        unreachable = sorted(bundle_mods - done)
+        reachable: dict[str, list[str]] = {}
+        pending = [entry_mod]
+        while pending:
+            node = pending.pop()
+            if node not in reachable:
+                reachable[node] = local_imports.get(node, [])
+                pending.extend(reachable[node])
+        try:
+            TopologicalSorter(reachable).prepare()
+        except CycleError as exc:
+            errors.append(f"import cycle involving {exc.args[1][0]}")
+        unreachable = sorted(bundle_mods - reachable.keys())
         if unreachable:
             errors.append(f"unreachable helper modules not imported from {entry_mod}: {unreachable}")
 

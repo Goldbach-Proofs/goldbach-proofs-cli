@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
@@ -153,12 +154,14 @@ def validate_bundle(
     expected_statement: str | None = None,
     *,
     max_file_bytes: int = MAX_FILE_BYTES,
+    max_bundle_files: int = MAX_BUNDLE_FILES,
+    max_bundle_bytes: int = MAX_BUNDLE_BYTES,
     max_subdir_depth: int = MAX_SUBDIR_DEPTH,
 ) -> tuple[list[dict[str, Any]], str]:
     """Validate bundle structure, static Lean guards, statement match, and import DAG."""
     errors: list[str] = []
-    if not 1 <= len(files) <= MAX_BUNDLE_FILES:
-        errors.append(f"file count {len(files)} outside 1..{MAX_BUNDLE_FILES}")
+    if not 1 <= len(files) <= max_bundle_files:
+        errors.append(f"file count {len(files)} outside 1..{max_bundle_files}")
     prefix = entry[:-5] + "/"
     total = 0
     manifest: list[dict[str, Any]] = []
@@ -175,7 +178,7 @@ def validate_bundle(
             errors.append(f"{rel}: helper subdirectory depth exceeds {max_subdir_depth}")
         if not 1 <= len(raw) <= max_file_bytes:
             errors.append(
-                f"invalid size for {rel}: {len(raw)} bytes (limit {max_file_bytes} bytes / 128 KiB; "
+                f"invalid size for {rel}: {len(raw)} bytes (limit {max_file_bytes // 1024} KiB; "
                 f"split larger proofs into helper modules under {prefix})"
             )
         total += len(raw)
@@ -233,27 +236,21 @@ def validate_bundle(
 
     if len(manifest) > 1 and manifest[0]["path"] != entry:
         errors.append(f"entry file {entry} must sort first (got {manifest[0]['path']})")
-    if total > MAX_BUNDLE_BYTES:
-        errors.append(f"total uncompressed size {total} exceeds {MAX_BUNDLE_BYTES}")
+    if total > max_bundle_bytes:
+        errors.append(f"total uncompressed size {total} exceeds {max_bundle_bytes}")
 
-    visiting: set[str] = set()
-    done: set[str] = set()
-
-    def visit(m: str) -> None:
-        if m in visiting:
-            errors.append(f"import cycle involving {m}")
-            return
-        if m in done:
-            return
-        visiting.add(m)
-        for dep in imports_map.get(m, ()):
-            if dep in sub_mods:
-                visit(dep)
-        visiting.remove(m)
-        done.add(m)
-
-    visit(entry_mod)
-    unreachable = sorted(set(sub_mods) - done)
+    reachable: dict[str, list[str]] = {}
+    pending = [entry_mod]
+    while pending:
+        node = pending.pop()
+        if node not in reachable:
+            reachable[node] = [dep for dep in imports_map.get(node, ()) if dep in sub_mods]
+            pending.extend(reachable[node])
+    try:
+        TopologicalSorter(reachable).prepare()
+    except CycleError as exc:
+        errors.append(f"import cycle involving {exc.args[1][0]}")
+    unreachable = sorted(sub_mods.keys() - reachable.keys())
     if unreachable:
         errors.append(f"unreachable helper modules: {unreachable}")
 
@@ -352,7 +349,20 @@ def submit_gap_archive(args: Any) -> int:
         except SystemExit as exc:
             print(f"Warning: could not fetch /api/desk/task ({exc})", file=sys.stderr)
 
-    manifest, source_sha256 = validate_bundle(files, entry, expected_statement=live_gap["statement"] if live_gap else None)
+    policy = {}
+    if args.v3_token:
+        _, policy = _http_json(
+            "GET", f"{SITE}/api/v1/policy", headers={"Authorization": f"Bearer {args.v3_token.strip()}"}
+        )
+    manifest, source_sha256 = validate_bundle(
+        files,
+        entry,
+        expected_statement=live_gap["statement"] if live_gap else None,
+        max_file_bytes=int(policy.get("max_file_bytes", MAX_FILE_BYTES)),
+        max_bundle_files=int(policy.get("max_bundle_files", MAX_BUNDLE_FILES)),
+        max_bundle_bytes=int(policy.get("max_bundle_bytes", MAX_BUNDLE_BYTES)),
+        max_subdir_depth=int(policy.get("max_subdir_depth", MAX_SUBDIR_DEPTH)),
+    )
     gbdl_bytes = pack_gbdl_v2(manifest, files)
     summary: dict[str, Any] = {
         "archive": str(source),
