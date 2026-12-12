@@ -160,6 +160,38 @@ class ArchiveSubmitTests(unittest.TestCase):
             self.assertEqual(out["kind"], "prove")
             self.assertTrue(out["statement_matched"])
 
+    def test_submit_gap_reads_admin_policy_for_v3_archive(self) -> None:
+        module = "Conjectures.Cuts.Task43eedbd602c52072bc2f63c4"
+        entry = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4.lean"
+        files = {
+            f"{entry[:-5]}/Part{i}.lean": f"def part{i} : Nat := {i}\n".encode()
+            for i in range(128)
+        }
+        imports = "".join(f"import {module}.Part{i}\n" for i in range(128))
+        files[entry] = (imports + f"theorem {module} : True := trivial\n").encode().ljust(131073, b" ")
+        policy = {key: 20 * 1024 * 1024 for key in ("max_file_bytes", "max_bundle_bytes")}
+        policy["max_bundle_files"] = 20479
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tgz = Path(tmp) / "bundle.tar.gz"
+            _make_tar_gz(tgz, files)
+            buf = io.StringIO()
+            with (
+                patch(
+                    "goldbach_cli.archive_submit._http_json",
+                    side_effect=[(200, {"gap": {"statement": "True"}}), (200, policy)],
+                ) as request,
+                patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--dry-run", "--v3-token", "test-admin"]),
+                redirect_stdout(buf),
+            ):
+                entrypoint.main()
+            request.assert_called_with(
+                "GET",
+                f"{archive_submit.SITE}/api/v1/policy",
+                headers={"Authorization": "Bearer test-admin"},
+            )
+            self.assertEqual(json.loads(buf.getvalue())["file_count"], 129)
+
     def test_submit_gap_refute_multi_file_dry_run_and_target_check(self) -> None:
         gap_id = "L-goldbach-cut-43eedbd602c52072bc2f63c4"
         module = "Conjectures.Cuts.Refute0123456789abcdef01234567"

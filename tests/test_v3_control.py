@@ -15,6 +15,29 @@ from goldbach_cli import entrypoint, submissions, v3_control
 
 
 class V3ControlTests(unittest.TestCase):
+    def test_admin_policy_allows_large_import_chain(self) -> None:
+        module = "Conjectures.Goldbach.Large"
+        entry = "lean/Conjectures/Goldbach/Large.lean"
+        count = 1100
+        files = {
+            f"{entry[:-5]}/Part{i}.lean": f"import {module}.Part{i+1}\ndef p{i} : Nat := {i}\n".encode()
+            for i in range(count - 1)
+        }
+        files[f"{entry[:-5]}/Part{count-1}.lean"] = b"def last : Nat := 1\n"
+        files[entry] = (f"import {module}.Part0\ntheorem {module} : True := trivial\n").encode().ljust(131073, b" ")
+        policy = {
+            "max_bundle_files": 20479,
+            "max_bundle_bytes": 20 * 1024 * 1024,
+            "max_file_bytes": 20 * 1024 * 1024,
+            "max_bundle_decompressed_bytes": 20 * 1024 * 1024,
+        }
+        self.assertEqual(
+            v3_control.local_preflight(
+                files, entry_file=entry, kind="prove", task_imports=[], policy_doc=policy, verified_modules=set(),
+            ),
+            [],
+        )
+
     def test_collect_submission_files_rejects_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
