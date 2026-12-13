@@ -469,9 +469,22 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
     print(f"State:      {info['state']}" + (f" ({state_detail})" if state_detail else ""))
     if info.get("ci_stage"):
         print(f"Stage:      {info['ci_stage']}")
+    superseded = "superseded" in (info.get("ci_stage"), info.get("release_reason"))
+    released_upload = (
+        info.get("state") == "released"
+        and info.get("ci_stage") == "submitted_v4"
+        and info.get("release_reason") in (None, "", "superseded")
+        and info.get("submission_id")
+        and not info.get("verdict")
+    )
+    if released_upload:
+        print("No CI verdict in this response. Check status again later for this submission.")
     if info.get("points") is not None:
-        label = "Quoted points" if info.get("reward_pool") else "Points"
+        quoted = info.get("reward_pool") or superseded or released_upload
+        label = "Quoted points" if quoted else "Points"
         print(f"{label}: {info['points']}")
+        if superseded and not info.get("account_share"):
+            print("This submission was superseded. The quote does not confirm account credit.")
     if pool := info.get("reward_pool"):
         if pool.get("closes_at"):
             print(
