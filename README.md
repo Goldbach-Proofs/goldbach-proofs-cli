@@ -23,6 +23,33 @@ use `--full-statement`. If an older checkout prints `upgrade_required`, run
 - **v3 Control-Plane publishing & admin (`v3` / `gb_cli.py`)**: Zero-PR task & research desk publishing (`v3 login`, `v3 whoami`, `v3 desk list/show/create/launch/update/visibility/verify`, `v3 task add/update/close/reopen/move/visibility/delete`, `v3 route add/delete`, `v3 submit`, `v3 check`, `v3 workers`, `v3 rankings`), replacing legacy `gb.py`.
 - **Local MCP Server + Research Desk Launch Skill (`mcp` / `goldbach-mcp`)**: Pure-stdlib stdio MCP server reusing the local `publish`/`admin` bearer token so administrators and publishers can launch new research desks, routes, and initial Lean 4 tasks directly via Skill + AI + MCP.
 
+## Windows and PowerShell
+
+From the CLI checkout, try a small listing if a larger request times out.
+The CLI requests at most 100 tasks per page. A smaller `--limit` reduces the
+total requested and `--compact` reduces the response size.
+
+```powershell
+$env:GOLDBACH_SITE = 'https://www.goldbach.tech'
+python .\goldbach_cli.py tasks --compact --limit 3
+```
+
+For local Lean checks, run Lake in the proof checkout's `lean` directory.
+If the default Mathlib cache is unwritable, use a writable directory for
+this PowerShell session. An existing `MATHLIB_CACHE_DIR` takes precedence
+over `XDG_CACHE_HOME`.
+
+```powershell
+$env:XDG_CACHE_HOME = Join-Path $env:TEMP 'goldbach-cache'
+lake exe cache get
+```
+
+The first file that imports Mathlib can take several minutes to compile
+while Windows reads the cached modules. Later runs are often much faster.
+For standard Desk submissions, keep each Lean source file within the
+128 KiB per-file limit. See the [participation guide](https://www.goldbach.tech/join.txt)
+for current limits.
+
 ## Local `leck` Kernel Preflight (Linux / Windows / macOS)
 
 ```bash
