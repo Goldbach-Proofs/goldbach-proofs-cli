@@ -29,6 +29,7 @@ from typing import Any
 
 from .config import SITE, authenticated_login, infer_problem_for_gap, submission_telemetry
 from .http_auth import DeskRefusal, NoRedirect, desk, ensure_contributor_pass
+from .lean_guard import MOD_SPACING_HINT, MOD_SPACING_RE
 
 MAX_FILE_BYTES = 128 * 1024
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
@@ -288,6 +289,8 @@ def validate_bundle(
             bad = FORBIDDEN_RE.search(cleaned)
             if bad:
                 errors.append(f"{rel}:{k}: forbidden token {bad.group(0)!r}")
+            elif "%" in ln and MOD_SPACING_RE.search(ln):
+                errors.append(f"{rel}:{k}: {MOD_SPACING_HINT}")
             if rel == entry:
                 dm = THM_DECL_RE.match(ln)
                 if dm:

@@ -21,6 +21,12 @@ from .config import SITE
 from .http_auth import NoRedirect, staging_auth_header
 
 
+# Match adjacent tokens on either side, including after a closing parenthesis.
+# A line break is whitespace, so only check neighbors on the same line.
+MOD_SPACING_RE = re.compile(r"(?<=\S)%|%(?=\S)")
+MOD_SPACING_HINT = "operator '%' must be surrounded by spaces (use x % y or Nat.mod x y)"
+
+
 _GUARD_BOUND_L = r"(?<![A-Za-z0-9_])"
 
 
@@ -138,6 +144,8 @@ def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_
             raise SystemExit(
                 f'REFUSED: line {line_no}: "{token}" is not allowed in a proof file (code or comment){hint}.'
             )
+        if "%" in line and MOD_SPACING_RE.search(line):
+            raise SystemExit(f"REFUSED: line {line_no}: {MOD_SPACING_HINT}")
         if _GUARD_THEOREM_LINE.match(line):
             theorems += 1
     if require_theorem and theorems == 0:
