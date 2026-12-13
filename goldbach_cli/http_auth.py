@@ -54,6 +54,18 @@ def staging_auth_header():
     return "Basic " + base64.b64encode(raw.encode("utf-8")).decode("ascii")
 
 
+def _format_ban_hint(body):
+    parts = []
+    if body.get("permanent"):
+        parts.append("permanent")
+    elif isinstance(body.get("expires_at"), (int, float)) and body["expires_at"] > 0:
+        parts.append("until " + time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(body["expires_at"])))
+    reason = str(body.get("reason") or body.get("message") or "").strip()
+    if reason:
+        parts.append(reason)
+    return "; ".join(parts)
+
+
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -86,7 +98,7 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
                 time.sleep(min(4, attempt + 1))
                 continue
             try:
-                body = json.loads(error.read(4096))
+                body = json.loads(error.read(8192))
                 message = body.get("error", "request refused") if isinstance(body, dict) else "request refused"
             except (ValueError, AttributeError):
                 body = {}
@@ -98,11 +110,17 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             hint = ""
             if message == "already_reporting":
                 hint = f"reporting {body.get('gap')} on {body.get('desk')}; use report GAP --replace {body.get('lease_id')} to switch"
+            elif message in {"account_banned", "actor_banned"} and isinstance(body, dict):
+                hint = _format_ban_hint(body)
             if isinstance(body, dict) and isinstance(body.get("reasons"), dict) and body["reasons"]:
                 items = [(str(k), str(v)) for k, v in body["reasons"].items()]
                 hint = "; ".join(f"{k}: {v}" for k, v in items[:5])
                 if len(items) > 5:
                     hint += f"; +{len(items) - 5} more"
+            elif not hint and isinstance(body, dict):
+                detail_msg = str(body.get("reason") or body.get("message") or "").strip()
+                if detail_msg and detail_msg != str(message):
+                    hint = detail_msg
             raise DeskRefusal(action, error.code, message, hint=hint, details=body if isinstance(body, dict) else {}) from None
         except (urllib.error.URLError, TimeoutError) as error:
             if attempt + 1 < attempts:

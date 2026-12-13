@@ -163,7 +163,7 @@ class Client:
                 raise ApiError(
                     status,
                     str(parsed.get("error", "http_error")),
-                    str(parsed.get("message", raw.decode("utf-8", "replace"))),
+                    str(parsed.get("message") or parsed.get("reason") or raw.decode("utf-8", "replace")),
                     parsed.get("details"),
                 )
             raise ApiError(status, "http_error", raw.decode("utf-8", "replace")[:400])

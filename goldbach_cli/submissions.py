@@ -465,7 +465,8 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
         print(json.dumps(info, ensure_ascii=False, indent=2))
         return
     print(f"Task:       {info['gap']} ({info['kind']})")
-    print(f"State:      {info['state']}" + (f" ({info['verdict']})" if info.get("verdict") else ""))
+    state_detail = info.get("verdict") or info.get("release_reason")
+    print(f"State:      {info['state']}" + (f" ({state_detail})" if state_detail else ""))
     if info.get("ci_stage"):
         print(f"Stage:      {info['ci_stage']}")
     if info.get("points") is not None:
@@ -491,8 +492,20 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
         suffix = " (tail)" if info.get("ci_log_truncated") else ""
         print(f"CI Log{suffix}:\n{info['ci_log'].rstrip()}")
     mod = info.get("moderation") or {}
-    if mod.get("strikes") or mod.get("banned"):
-        print(f"Moderation: strikes={mod.get('strikes', 0)}/5, throttled={mod.get('throttled', False)}, banned={mod.get('banned', False)}")
+    if mod.get("strikes") or mod.get("banned") or mod.get("ban"):
+        print(
+            f"Moderation: strikes={mod.get('strikes', 0)}/5, "
+            f"throttled={mod.get('throttled', False)}, banned={mod.get('banned', False)}"
+        )
+        ban = mod.get("ban")
+        if isinstance(ban, dict):
+            if ban.get("permanent"):
+                print("Ban scope:  permanent")
+            elif isinstance(ban.get("expires_at"), (int, float)) and ban["expires_at"] > 0:
+                until = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(ban["expires_at"]))
+                print(f"Ban until:  {until}")
+            if ban.get("reason"):
+                print(f"Ban reason: {ban['reason']}")
 
 
 def submit(path, state, number, agent=None):

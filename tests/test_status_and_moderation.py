@@ -1,0 +1,165 @@
+"""Unit tests for ban reason surfacing and CI cancel diagnostics in CLI status/errors."""
+
+from __future__ import annotations
+
+import io
+import json
+import unittest
+import urllib.error
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+from goldbach_cli import http_auth, submissions
+
+
+def _http_error(status: int, payload: dict) -> urllib.error.HTTPError:
+    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return urllib.error.HTTPError(
+        url="https://www.goldbach.tech/api/desk/submit-direct",
+        code=status,
+        msg="Forbidden",
+        hdrs={},
+        fp=io.BytesIO(raw),
+    )
+
+
+class _FakeOpener:
+    def __init__(self, exc: Exception):
+        self._exc = exc
+
+    def open(self, request, timeout=30):
+        raise self._exc
+
+
+class DeskBanErrorTests(unittest.TestCase):
+    def test_account_banned_surfaces_reason_and_utc_expiry(self) -> None:
+        err = _http_error(
+            403,
+            {
+                "error": "account_banned",
+                "reason": "未优化超大证明：请用 decide +kernel 并压缩 DAG 深度",
+                "expires_at": 1797168401,
+                "permanent": False,
+            },
+        )
+        with patch("urllib.request.build_opener", return_value=_FakeOpener(err)):
+            with self.assertRaises(http_auth.DeskRefusal) as ctx:
+                http_auth.desk("submit-direct", {"gap": "L-test"}, token="tok")
+        msg = str(ctx.exception)
+        self.assertIn("account_banned", msg)
+        self.assertIn("until 2026-12-13 13:26:41 UTC", msg)
+        self.assertIn("decide +kernel", msg)
+        self.assertEqual(ctx.exception.details["expires_at"], 1797168401)
+
+    def test_account_banned_permanent_surfaces_permanent_and_reason(self) -> None:
+        err = _http_error(
+            403,
+            {
+                "error": "account_banned",
+                "reason": "repeated abuse",
+                "expires_at": None,
+                "permanent": True,
+            },
+        )
+        with patch("urllib.request.build_opener", return_value=_FakeOpener(err)):
+            with self.assertRaises(http_auth.DeskRefusal) as ctx:
+                http_auth.desk("claim", {"gap": "L-test"})
+        msg = str(ctx.exception)
+        self.assertIn("permanent", msg)
+        self.assertIn("repeated abuse", msg)
+
+    def test_generic_reason_fallback_surfaced(self) -> None:
+        err = _http_error(409, {"error": "task_closed", "reason": "already proved in PR #10627"})
+        with patch("urllib.request.build_opener", return_value=_FakeOpener(err)):
+            with self.assertRaises(http_auth.DeskRefusal) as ctx:
+                http_auth.desk("submit-direct", {"gap": "L-test"})
+        self.assertIn("already proved in PR #10627", str(ctx.exception))
+
+
+class ShowStatusDiagnosticsTests(unittest.TestCase):
+    def test_show_status_prints_cancel_diagnostic_and_release_reason(self) -> None:
+        info = {
+            "gap": "L-erdos-p811-v2",
+            "kind": "prove",
+            "state": "released",
+            "release_reason": "abandoned",
+            "submission_id": "sub_12345678",
+            "diagnostic": "已取消：43 层串行依赖且含 88 处非内核 decide，请改用 decide +kernel 并扁平化分块。",
+            "moderation": {"strikes": 0, "throttled": False, "banned": False},
+        }
+        buf = io.StringIO()
+        with patch.object(submissions, "poll_status", return_value=info):
+            with redirect_stdout(buf):
+                submissions.show_status({"token": "tok"}, as_json=False, wait=False)
+        out = buf.getvalue()
+        self.assertIn("State:      released (abandoned)", out)
+        self.assertIn("Diagnostic: 已取消：43 层串行依赖且含 88 处非内核 decide", out)
+        self.assertNotIn("Ban reason:", out)
+
+    def test_show_status_prints_temporary_ban_reason_and_expiry(self) -> None:
+        info = {
+            "gap": "L-goldbach-cut-6f9c96a7",
+            "kind": "prove",
+            "state": "released",
+            "release_reason": "abandoned",
+            "diagnostic": "cancelled by admin: reduce AST bloat",
+            "moderation": {
+                "strikes": 0,
+                "throttled": False,
+                "banned": True,
+                "ban": {
+                    "reason": "请勿使用 by reduce; rfl 导致 913MB olean 膨胀",
+                    "expires_at": 1797168401,
+                    "permanent": False,
+                },
+            },
+        }
+        buf = io.StringIO()
+        with patch.object(submissions, "poll_status", return_value=info):
+            with redirect_stdout(buf):
+                submissions.show_status({"token": "tok"}, as_json=False, wait=False)
+        out = buf.getvalue()
+        self.assertIn("banned=True", out)
+        self.assertIn("Ban until:  2026-12-13 13:26:41 UTC", out)
+        self.assertIn("Ban reason: 请勿使用 by reduce; rfl 导致 913MB olean 膨胀", out)
+
+    def test_show_status_prints_permanent_ban_and_wait_exits_on_released(self) -> None:
+        polls = [
+            {
+                "gap": "L-test",
+                "kind": "prove",
+                "state": "checking",
+                "ci_stage": "compiling",
+                "moderation": {"strikes": 0, "throttled": False, "banned": False},
+            },
+            {
+                "gap": "L-test",
+                "kind": "prove",
+                "state": "released",
+                "release_reason": "abandoned",
+                "diagnostic": "Admin cancel guidance: switch to decide +kernel",
+                "moderation": {
+                    "strikes": 0,
+                    "throttled": False,
+                    "banned": True,
+                    "ban": {
+                        "reason": "permanent ban test",
+                        "expires_at": None,
+                        "permanent": True,
+                    },
+                },
+            },
+        ]
+        buf = io.StringIO()
+        with patch.object(submissions, "poll_status", side_effect=polls), patch.object(submissions.time, "sleep"):
+            with redirect_stdout(buf):
+                submissions.show_status({"token": "tok"}, as_json=False, wait=True, poll_seconds=3)
+        out = buf.getvalue()
+        self.assertIn("State:      released (abandoned)", out)
+        self.assertIn("Diagnostic: Admin cancel guidance: switch to decide +kernel", out)
+        self.assertIn("Ban scope:  permanent", out)
+        self.assertIn("Ban reason: permanent ban test", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
