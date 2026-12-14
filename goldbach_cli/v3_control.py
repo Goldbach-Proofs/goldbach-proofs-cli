@@ -321,6 +321,8 @@ def local_preflight(
         except UnicodeDecodeError as exc:
             errors.append(f"{relpath}: invalid UTF-8 ({exc})")
             continue
+        if "\r" in text:
+            errors.append(f"{relpath}: use LF line endings only (found CRLF or bare CR)")
         if invis_re.search(text):
             errors.append(f"{relpath}: contains forbidden control/invisible chars")
 
@@ -461,7 +463,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
         if out_path.is_dir():
             out_path = out_path / Path(res["target_file"]).name
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(res["template"], encoding="utf-8")
+        out_path.write_text(res["template"], encoding="utf-8", newline="\n")
         print(f"Wrote template to {out_path} (module={res['target_module']})")
     else:
         print(json.dumps(res, indent=2, ensure_ascii=False))
