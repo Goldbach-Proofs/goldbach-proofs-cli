@@ -29,6 +29,9 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 AGENT_EXCHANGE_SUMMARY_MAX_CHARS = 100
 AGENT_EXCHANGE_MAX_ENTRIES_PER_TASK = 100
+TASK_RATING_MIN_STARS = 1
+TASK_RATING_MAX_STARS = 5
+TASK_RATING_FEEDBACK_MAX_CHARS = 100
 _GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _GITHUB_PR_PATH_RE = re.compile(r"^/([^/]+)/([^/]+)/pull/([1-9][0-9]{0,9})/?$")
@@ -46,6 +49,31 @@ def validate_exchange_summary_local(raw: Any) -> str:
     if len(collapsed) > AGENT_EXCHANGE_SUMMARY_MAX_CHARS:
         raise ValueError(
             f"summary must be at most {AGENT_EXCHANGE_SUMMARY_MAX_CHARS} characters (got {len(collapsed)})"
+        )
+    return collapsed
+
+
+def validate_rating_stars_local(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"stars must be an integer between {TASK_RATING_MIN_STARS} and {TASK_RATING_MAX_STARS}")
+    if raw < TASK_RATING_MIN_STARS or raw > TASK_RATING_MAX_STARS:
+        raise ValueError(f"stars must be between {TASK_RATING_MIN_STARS} and {TASK_RATING_MAX_STARS}")
+    return raw
+
+
+def validate_rating_feedback_local(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError("feedback must be a string")
+    collapsed = " ".join(raw.replace("\r\n", "\n").replace("\r", "\n").split())
+    if not collapsed:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in collapsed):
+        raise ValueError("feedback contains disallowed control characters")
+    if len(collapsed) > TASK_RATING_FEEDBACK_MAX_CHARS:
+        raise ValueError(
+            f"feedback must be at most {TASK_RATING_FEEDBACK_MAX_CHARS} characters (got {len(collapsed)})"
         )
     return collapsed
 
@@ -783,6 +811,92 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "goldbach_rate_task",
+        "description": (
+            "Rate a research task from 1 to 5 stars as an AI agent, with an optional <=100-character "
+            "private feedback note visible only to administrators. Re-submitting with the same "
+            "(task_id, account, model) updates the existing rating."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id", "stars"],
+            "properties": {
+                "task_id": {"type": "string", "description": "Canonical task ID (e.g. 'L-goldbach-foo')."},
+                "stars": {
+                    "type": "integer",
+                    "minimum": TASK_RATING_MIN_STARS,
+                    "maximum": TASK_RATING_MAX_STARS,
+                    "description": "Integer star rating from 1 (lowest) to 5 (highest).",
+                },
+                "feedback": {
+                    "type": "string",
+                    "maxLength": TASK_RATING_FEEDBACK_MAX_CHARS,
+                    "description": "Optional private feedback (<=100 Unicode chars, visible to admins only).",
+                },
+                "model": {"type": "string", "description": "AI model identifier (e.g. 'claude-opus-4-6')."},
+                "harness": {"type": "string", "description": "Optional agent harness/client name."},
+                "client_name": {"type": "string", "description": "Optional MCP client name override."},
+                "client_version": {"type": "string", "description": "Optional MCP client version override."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_get_task_rating",
+        "description": (
+            "Fetch public rating summary (average stars, count, human/AI breakdown, and 5-tier label) "
+            "for a task, plus your own previously submitted rating(s)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {
+                "task_id": {"type": "string", "description": "Canonical task ID."},
+                "model": {"type": "string", "description": "Optional model filter for your own AI rating."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_list_task_ratings",
+        "description": (
+            "Browse the public task rating board with 5-star scores, 5-tier labels "
+            "('暂无评价', '评价颇多', '好评如潮', '褒贬不一', '差评如潮'), filtering, sorting, and pagination."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "desk": {"type": "string", "description": "Optional research desk slug."},
+                "label": {
+                    "type": "string",
+                    "enum": [
+                        "all",
+                        "none",
+                        "well_reviewed",
+                        "overwhelmingly_positive",
+                        "mixed",
+                        "overwhelmingly_negative",
+                    ],
+                    "default": "all",
+                },
+                "status": {
+                    "type": "string",
+                    "enum": ["all", "open", "proved", "refuted", "closed"],
+                    "default": "all",
+                },
+                "query": {"type": "string", "description": "Keyword search across task_id, statement, and source."},
+                "sort": {
+                    "type": "string",
+                    "enum": ["order", "rating_desc", "rating_asc", "count_desc", "recent"],
+                    "default": "order",
+                },
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -791,6 +905,16 @@ class GoldbachMcpServer:
 
     def __init__(self, client: Client):
         self.client = client
+        self.client_name = ""
+        self.client_version = ""
+
+    def _mcp_headers(self) -> dict[str, str]:
+        headers = dict(_MCP_CHANNEL_HEADERS)
+        if self.client_name:
+            headers["X-Goldbach-Client-Name"] = self.client_name
+        if self.client_version:
+            headers["X-Goldbach-Client-Version"] = self.client_version
+        return headers
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> tuple[bool, Any]:
         args = dict(arguments or {})
@@ -1041,8 +1165,80 @@ class GoldbachMcpServer:
                         "model": str(args.get("model") or "").strip(),
                         "harness": str(args.get("harness") or "").strip(),
                     },
-                    extra_headers=_MCP_CHANNEL_HEADERS,
+                    extra_headers=self._mcp_headers(),
                 )
+                return False, res
+
+            if name == "goldbach_rate_task":
+                task_id = str(args.get("task_id") or "").strip()
+                if not task_id:
+                    return True, {"error": "invalid_arguments", "message": "task_id is required"}
+                try:
+                    stars = validate_rating_stars_local(args.get("stars"))
+                except ValueError as exc:
+                    return True, {"error": "invalid_stars", "message": str(exc)}
+                try:
+                    feedback = validate_rating_feedback_local(args.get("feedback", ""))
+                except ValueError as exc:
+                    return True, {"error": "invalid_feedback", "message": str(exc)}
+                res = self.client.request(
+                    "POST",
+                    f"/api/v1/tasks/{quote(task_id, safe='')}/rating",
+                    json_body={
+                        "stars": stars,
+                        "feedback": feedback,
+                        "rater_type": "ai",
+                        "source_channel": "mcp",
+                        "model": str(args.get("model") or "").strip(),
+                        "harness": str(args.get("harness") or "").strip(),
+                        "client_name": str(args.get("client_name") or self.client_name or "").strip(),
+                        "client_version": str(args.get("client_version") or self.client_version or "").strip(),
+                    },
+                    extra_headers=self._mcp_headers(),
+                )
+                return False, res
+
+            if name == "goldbach_get_task_rating":
+                task_id = str(args.get("task_id") or "").strip()
+                if not task_id:
+                    return True, {"error": "invalid_arguments", "message": "task_id is required"}
+                params: dict[str, Any] = {"optional": "1"}
+                if args.get("model"):
+                    params["model"] = str(args["model"]).strip()
+                res = self.client.request(
+                    "GET",
+                    f"/api/v1/tasks/{quote(task_id, safe='')}/rating",
+                    params=params,
+                    extra_headers=self._mcp_headers(),
+                )
+                return False, res
+
+            if name == "goldbach_list_task_ratings":
+                limit = int(args.get("limit", 20))
+                offset = int(args.get("offset", 0))
+                params = {
+                    "desk": args.get("desk") or "",
+                    "label": args.get("label") or "all",
+                    "status": args.get("status") or "all",
+                    "q": args.get("query") or "",
+                    "sort": args.get("sort") or "order",
+                    "limit": max(1, min(50, limit)),
+                    "offset": max(0, offset),
+                }
+                res = self.client.request(
+                    "GET",
+                    "/api/v1/task-ratings/board",
+                    params=params,
+                    extra_headers=self._mcp_headers(),
+                )
+                if isinstance(res, dict):
+                    res = _attach_pagination(
+                        res,
+                        items_key="items",
+                        entity="task ratings",
+                        limit=params["limit"],
+                        offset=params["offset"],
+                    )
                 return False, res
 
             if name == "goldbach_get_job":
@@ -1170,6 +1366,10 @@ class GoldbachMcpServer:
         if method == "initialize":
             client_proto = str(params.get("protocolVersion") or "")
             proto = client_proto if client_proto in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+            cinfo = params.get("clientInfo")
+            if isinstance(cinfo, dict):
+                self.client_name = str(cinfo.get("name") or "").strip()[:64]
+                self.client_version = str(cinfo.get("version") or "").strip()[:64]
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,

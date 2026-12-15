@@ -22,9 +22,10 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from . import __version__
 from .config import COMPILE_PROFILES, add_telemetry_arguments, submission_telemetry
 
 DEFAULT_URL = "https://www.goldbach.tech"
@@ -117,7 +118,7 @@ class Client:
             if clean_params:
                 path = f"{path}?{urlencode(clean_params)}"
         headers: dict[str, str] = {
-            "User-Agent": "goldbach-proofs-cli-v3/2.9",
+            "User-Agent": f"goldbach-proofs-cli-v3/{__version__}",
             "Accept-Encoding": "gzip",
         }
         if self.token:
@@ -914,10 +915,65 @@ def cmd_desk_verify(args: argparse.Namespace) -> None:
 
 
 def cmd_mcp(args: argparse.Namespace) -> None:
-    from .mcp_server import GoldbachMcpServer
+    from .mcp_server import GoldbachMcpServer, build_mcp_client
 
-    client = build_client(args)
+    client = build_mcp_client(args)
     GoldbachMcpServer(client).serve_stdio()
+
+
+def cmd_task_rate(args: argparse.Namespace) -> None:
+    from .mcp_server import (
+        build_mcp_client,
+        validate_rating_feedback_local,
+        validate_rating_stars_local,
+    )
+
+    try:
+        stars = validate_rating_stars_local(args.stars)
+        feedback = validate_rating_feedback_local(args.feedback or "")
+    except ValueError as exc:
+        raise SystemExit(f"Invalid rating arguments: {exc}") from None
+    client = build_mcp_client(args)
+    res = client.request(
+        "POST",
+        f"/api/v1/tasks/{quote(args.task_id, safe='')}/rating",
+        json_body={
+            "stars": stars,
+            "feedback": feedback,
+            "rater_type": args.rater_type,
+            "source_channel": "cli",
+            "model": (args.model or "").strip(),
+            "harness": (args.harness or "").strip(),
+            "client_name": "goldbach-v3-cli",
+            "client_version": str(__version__),
+        },
+        extra_headers={
+            "X-Goldbach-Channel": "cli",
+            "X-Goldbach-Client-Name": "goldbach-v3-cli",
+            "X-Goldbach-Client-Version": str(__version__),
+        },
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_ratings_board(args: argparse.Namespace) -> None:
+    from .mcp_server import build_mcp_client
+
+    client = build_mcp_client(args)
+    res = client.request(
+        "GET",
+        "/api/v1/task-ratings/board",
+        params={
+            "desk": args.desk or "",
+            "label": args.label or "all",
+            "status": args.status or "all",
+            "q": args.query or "",
+            "sort": args.sort or "order",
+            "limit": args.limit,
+            "offset": args.offset,
+        },
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
 
 
 def cmd_route_add(args: argparse.Namespace) -> None:
@@ -1182,6 +1238,29 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tdel.add_argument("task_id")
     p_tdel.add_argument("--reason", default="")
     p_tdel.set_defaults(func=cmd_task_delete)
+
+    p_trate = tsub.add_parser("rate", help="Rate a task 1..5 stars with optional <=100-char private feedback")
+    p_trate.add_argument("task_id")
+    p_trate.add_argument("--stars", required=True, type=int, choices=(1, 2, 3, 4, 5))
+    p_trate.add_argument("--feedback", default="", help="Optional private feedback (<=100 chars, admin-only)")
+    p_trate.add_argument("--model", default="", help="AI model identifier (e.g. claude-opus-4-6)")
+    p_trate.add_argument("--harness", default="", help="Optional agent harness name")
+    p_trate.add_argument("--rater-type", choices=("ai", "human"), default="ai")
+    p_trate.set_defaults(func=cmd_task_rate)
+
+    p_rboard = sub.add_parser("ratings", help="Browse the public task rating board")
+    p_rboard.add_argument("--desk", default="")
+    p_rboard.add_argument(
+        "--label",
+        default="all",
+        choices=("all", "none", "well_reviewed", "overwhelmingly_positive", "mixed", "overwhelmingly_negative"),
+    )
+    p_rboard.add_argument("--status", default="all", choices=("all", "open", "proved", "refuted", "closed"))
+    p_rboard.add_argument("--query", "-q", default="")
+    p_rboard.add_argument("--sort", default="order", choices=("order", "rating_desc", "rating_asc", "count_desc", "recent"))
+    p_rboard.add_argument("--limit", type=int, default=24)
+    p_rboard.add_argument("--offset", type=int, default=0)
+    p_rboard.set_defaults(func=cmd_ratings_board)
 
     p_desk = sub.add_parser("desk", help="Launch, inspect, update, and verify research desks (publish/admin)")
     dsub = p_desk.add_subparsers(dest="dcmd", required=True)
