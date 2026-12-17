@@ -12,6 +12,7 @@
 import base64
 import gzip
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 from .config import (
@@ -91,6 +93,44 @@ def _read_decoded(response, limit=None):
     return raw
 
 
+def _desk_response(action, response):
+    """Parse a successful Desk RPC without echoing an unexpected response body."""
+    try:
+        raw = _read_decoded(response)
+    except http.client.IncompleteRead:
+        received = "an incomplete response"
+    except (EOFError, zlib.error):
+        received = "an unreadable gzip response"
+    else:
+        try:
+            result = json.loads(raw)
+        except (ValueError, RecursionError):
+            headers = getattr(response, "headers", None) or {}
+            media_type = headers.get("Content-Type", "").partition(";")[0].strip().lower()
+            if not raw.strip():
+                received = "an empty response"
+            elif media_type == "text/html" or raw.lstrip()[:16].lower().startswith((b"<!doctype html", b"<html")):
+                received = "HTML"
+            else:
+                received = "invalid JSON"
+        else:
+            if isinstance(result, dict):
+                return result
+            received = "a non-object JSON value"
+
+    # A 2xx reply with an unreadable body does not establish refusal of a write.
+    status = getattr(response, "status", None)
+    status_text = f" (HTTP {status})" if status is not None else ""
+    message = (
+        f"Desk {action} returned {received}{status_text}. Expected a JSON object. "
+        "Check GOLDBACH_SITE (https://www.goldbach.tech for the public service), "
+        "your proxy, and possible site maintenance."
+    )
+    if action in {"submit", "submit-direct"}:
+        message += " Check submission status before trying again."
+    raise SystemExit(message)
+
+
 def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
     prefix = "" if problem == "goldbach" else "/problems/" + problem
     headers = {
@@ -121,7 +161,7 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
         )
         try:
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
-                return json.loads(_read_decoded(response))
+                return _desk_response(action, response)
         except urllib.error.HTTPError as error:
             retry_after = _parse_retry_after(error.headers, min(4.0, float(attempt + 1))) if error.code == 429 else None
             if attempt + 1 < attempts and error.code in retry_codes:
