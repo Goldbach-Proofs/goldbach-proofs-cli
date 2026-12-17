@@ -1,5 +1,6 @@
 """Follow-up commands should work from the proof checkout without a bundled CLI."""
 
+import hashlib
 import io
 import json
 import os
@@ -11,7 +12,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from goldbach_cli import config, lean_guard, models, submissions
+from goldbach_cli import catalogue, config, entrypoint, lean_guard, models, submissions
 
 
 class CommandHintTests(unittest.TestCase):
@@ -70,6 +71,46 @@ class CommandHintTests(unittest.TestCase):
             hook.write_text("existing hook", encoding="utf-8")
             lean_guard.install_pre_push_hook(Path(tmp))
             self.assertEqual(hook.read_text(encoding="utf-8"), "existing hook")
+
+    def test_status_hint_selects_the_direct_receipt_instead_of_the_claim(self):
+        gap = {"id": "L-erdos-demo", "file": "Example.lean"}
+        state = {
+            "direct": True, "gap": gap, "kind": "refute", "problem": "erdos",
+            "token": "a" * 43, "branch": "task", "handle": "alice", "base": "base",
+            "requested": {"pr": 0, "head": "head", "uploaded": True, "submission_id": "old"},
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(sys, "argv", ["goldbach-cli"]),
+            patch.object(submissions, "authenticated_login", return_value="alice"),
+            patch.object(submissions, "current_branch", return_value="task"),
+            patch.object(submissions, "command", side_effect=["", "head", tmp]),
+            patch.object(submissions, "read_submission_sources", return_value={"Example.lean": b"proof"}),
+            patch.object(entrypoint, "command", return_value=tmp),
+            patch.object(catalogue, "command", return_value="head"),
+            patch.object(entrypoint, "show_status") as show,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            # A bare status command would silently pick up a different receipt.
+            config.save(Path(tmp) / "goldbach-lease.json", {"gap": gap, "token": "b" * 43})
+            key = hashlib.sha256(b"erdos\nL-erdos-demo\nrefute\nhead").hexdigest()
+            receipt = Path(tmp) / f"goldbach-direct-{key}.json"
+            config.save(receipt, state)
+            submissions.submit_private(receipt, state, {})
+            command = out.getvalue().split("Check progress with: ")[1].strip()
+            self.assertEqual(command, "goldbach-cli status --gap L-erdos-demo --kind refute --problem erdos")
+            with patch.object(sys, "argv", command.split()):
+                entrypoint.main()
+            self.assertEqual(show.call_args.args[0]["token"], state["token"])
+
+    def test_receipt_values_are_quoted_as_one_argument(self):
+        value = "O'Brien $(example)"
+        with patch.object(sys, "argv", ["goldbach-cli"]):
+            hint = config.cli_command("status", "--problem", value)
+        if os.name == "nt":
+            self.assertEqual(hint, "goldbach-cli status --problem 'O''Brien $(example)'")
+        else:
+            self.assertEqual(shlex.split(hint), ["goldbach-cli", "status", "--problem", value])
 
     def test_invalid_lease_shows_installed_recovery_command(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "argv", ["goldbach-cli"]):

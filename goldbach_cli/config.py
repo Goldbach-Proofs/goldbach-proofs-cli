@@ -20,20 +20,24 @@ import tempfile
 from pathlib import Path
 
 
-def cli_command():
-    """Render the Desk launcher for follow-up hints in POSIX shells or PowerShell."""
+def cli_command(*arguments: str) -> str:
+    """Render a follow-up command for POSIX shells or PowerShell."""
     launcher = Path(sys.argv[0]) if sys.argv else None
     if launcher and launcher.name.lower() in {"goldbach-cli", "goldbach-cli.exe"}:
-        return "goldbach-cli"
-
-    # A source checkout may be separate from the workspace holding the proof.
-    args = [sys.executable or "python"]
-    if launcher and launcher.name == "goldbach_cli.py":
-        args.append(str(launcher.absolute()))
+        args = ["goldbach-cli"]
     else:
-        args.extend(["-m", "goldbach_cli"])
+        # A source checkout may be separate from the workspace holding the proof.
+        args = [sys.executable or "python"]
+        if launcher and launcher.name == "goldbach_cli.py":
+            args.append(str(launcher.absolute()))
+        else:
+            args.extend(["-m", "goldbach_cli"])
+    args.extend(arguments)
     if os.name == "nt":
-        return "& " + " ".join("'" + arg.replace("'", "''") + "'" for arg in args)
+        def quote(arg):
+            return arg if re.fullmatch(r"[a-zA-Z0-9_.-]+", arg) else "'" + arg.replace("'", "''") + "'"
+
+        return ("" if args[0] == "goldbach-cli" else "& ") + " ".join(map(quote, args))
     return shlex.join(args)
 
 
