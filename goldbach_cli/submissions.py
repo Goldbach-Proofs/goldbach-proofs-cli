@@ -26,6 +26,7 @@ from .config import (
     TELEMETRY_FIELDS,
     _RETRYABLE_STATUS,
     authenticated_login,
+    cli_command,
     command,
     current_branch,
     pending_claim_path,
@@ -122,7 +123,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
             pending_file.unlink(missing_ok=True)
             forget_user_lease(token)
         if refusal.reason == "handle_already_active":
-            recover_cmd = "python tools/goldbach.py release --recover"
+            recover_cmd = f"{cli_command()} release --recover"
             if problem != "goldbach":
                 recover_cmd += f" --problem {problem}"
             raise DeskRefusal(
@@ -161,6 +162,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
         pending_file.unlink(missing_ok=True)
         path.unlink(missing_ok=True)
         raise
+    cli = cli_command()
     print(json.dumps({
         "gap": gap,
         "kind": kind,
@@ -172,15 +174,15 @@ def claim(path, requested, problem, kind="prove", candidates=None):
         "handle": handle,
         "expires_at": lease["expires_at"],
         "submission": {
-            "lookup_models": "python tools/goldbach.py models --provider <provider> [--search <keyword>]",
-            "list_providers": "python tools/goldbach.py models --providers",
+            "lookup_models": f"{cli} models --provider <provider> [--search <keyword>]",
+            "list_providers": f"{cli} models --providers",
             "local_check_setup": (
                 "cd lean && lake env lean --version && lake exe cache get "
                 "(install elan first if missing; NEVER run `lake update`; "
                 "recommended for fast local `lake build` iteration)"
             ),
-            "command": "python tools/goldbach.py submit --model <MODEL_ID> --harness <HARNESS> --harness-version <VERSION>",
-            "status_command": "python tools/goldbach.py status",
+            "command": f"{cli} submit --model <MODEL_ID> --harness <HARNESS> --harness-version <VERSION>",
+            "status_command": f"{cli} status",
             "confidential": (
                 "Do NOT push the proof branch or open a PR; `submit` uploads your proof source privately "
                 "for Goldbach CI v4 verification and publishes to GitHub main automatically only after authoritative ACCEPTED verification."

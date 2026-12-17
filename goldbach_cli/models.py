@@ -22,6 +22,7 @@ from .config import (
     HARNESS_NAMES,
     SITE,
     UUID_PREFIX,
+    cli_command,
     cli_repo_root,
 )
 from .http_auth import NoRedirect, staging_auth_header
@@ -55,7 +56,7 @@ def lint_model_id(value):
     if UUID_PREFIX.match(normalized):
         errors.append(
             f"model contains a gateway/tenant UUID prefix; pass the canonical model ID instead "
-            f"(e.g. --model {suggestion}) or run `python tools/goldbach.py models`"
+            f"(e.g. --model {suggestion}) or run `{cli_command()} models`"
         )
     if normalized in HARNESS_NAMES:
         errors.append(
@@ -77,7 +78,7 @@ def lint_model_id(value):
     if " " in normalized:
         warnings.append(
             f"Note: model '{normalized}' contains spaces; prefer a canonical hyphenated ID "
-            f"(run `python tools/goldbach.py models --search ...` to check)."
+            f"(run `{cli_command()} models --search ...` to check)."
         )
     if EFFORT_SUFFIX.search(normalized):
         warnings.append(

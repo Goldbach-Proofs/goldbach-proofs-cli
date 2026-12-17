@@ -25,6 +25,7 @@ from .config import (
     LEASE_TOKEN,
     SITE,
     _RETRYABLE_STATUS,
+    cli_command,
     save,
     user_auth_store_path,
     user_lease_store_path,
@@ -332,7 +333,7 @@ def authorize_contributor_device(problem, handle):
         if type(delay) is not int or not 1 <= delay <= 1800:
             raise SystemExit("The Goldbach desk returned an invalid authorization interval.")
         if time.time() + delay >= expires:
-            raise SystemExit("GitHub authorization expired. Run `python tools/goldbach.py auth` to retry.")
+            raise SystemExit(f"GitHub authorization expired. Run `{cli_command()} auth` to retry.")
         time.sleep(delay)
         try:
             grant = desk("auth-device-poll", {"ticket": ticket}, problem=problem)

@@ -163,7 +163,7 @@ def main():
     models_cmd.add_argument("--offline", action="store_true", help="read bundled local catalog without network")
     submission = modes.add_parser("submit", help="submit the committed proof confidentially (or pass a legacy PR number)")
     submission.add_argument("pr", nargs="?", type=int, help="optional legacy PR number; omit for confidential direct submission")
-    submission.add_argument("--model", required=True, help="primary model identifier/version (see `goldbach.py models`); use unknown if unavailable")
+    submission.add_argument("--model", required=True, help="primary model identifier/version (see the models subcommand); use unknown if unavailable")
     submission.add_argument("--harness", required=True,
                             choices=HARNESS_NAMES)
     submission.add_argument("--harness-version", default="unknown", help="tool version, when known")
