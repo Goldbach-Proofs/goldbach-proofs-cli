@@ -104,7 +104,11 @@ def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_
             break
         mod = match.group(1)
         # These grh_show_term namespaces are part of the pinned package, like Mathlib.
-        base_ok = mod in {"Mathlib", "Main", "Statements"} or mod.startswith(("Mathlib.", "Lib.", "New."))
+        # ResearchSupport.Numerics.* are base-tree trusted numerical inputs (registered as axioms in
+        # lean/CheckLemma.lean on main, imported without per-task gap.imports, like ResearchSupport.Defs).
+        base_ok = mod in {"Mathlib", "Main", "Statements"} or mod.startswith(
+            ("Mathlib.", "Lib.", "New.", "ResearchSupport.Numerics.")
+        )
         listed_ok = mod in allowed or (
             "ResearchSupport.GRH" in allowed and mod.startswith("ResearchSupport.GRHSource.")
         )
