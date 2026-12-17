@@ -31,6 +31,7 @@ from .config import (
     pending_claim_path,
     save,
 )
+from .direct_submission import register_direct
 from .http_auth import (
     DeskRefusal,
     desk,
@@ -361,12 +362,6 @@ def submit_private(
             gist=gist, challenge_token=challenge_token, expires_at=expires_at,
         )
 
-    if state.get("direct") and (wants_replace or (isinstance(existing_req, dict) and existing_req.get("uploaded") is True)):
-        # Rotate to a fresh direct token so Desk issues a new submission and atomically supersedes the prior run on upload.
-        state["token"] = secrets.token_urlsafe(32)
-        state.pop("cancelled", None)
-        save(path, state)
-
     with tempfile.TemporaryDirectory(prefix="goldbach-bundle-") as temp_dir:
         temp_root = Path(temp_dir)
 
@@ -389,24 +384,18 @@ def submit_private(
             )
             if state["kind"] == "cut":
                 body["cut_id"] = gap["module"][-24:]
-        try:
-            receipt = desk(
-                "submit-direct" if state.get("direct") else "submit",
-                body,
-                state["token"],
-                problem=problem,
-                auth_pass=auth_pass,
+            token, receipt = register_direct(
+                path, state, body, problem=problem, handle=handle,
+                replace=wants_replace or (isinstance(existing_req, dict) and existing_req.get("uploaded") is True),
+                register=lambda key: desk("submit-direct", body, key, problem=problem, auth_pass=auth_pass),
             )
-        except DeskRefusal as refusal:
-            prev_sub = (state.get("requested") or {}).get("submission_id")
-            if state.get("direct"):
-                if refusal.reason not in ("submission_key_conflict", "lease_completed", "lease_released", "lease_expired"):
-                    raise
-                state["token"] = secrets.token_urlsafe(32)
-                state.pop("cancelled", None)
-                save(path, state)
-                receipt = desk("submit-direct", body, state["token"], problem=problem, auth_pass=auth_pass)
-            else:
+            state["token"] = token
+            state.pop("pending_direct", None)
+        else:
+            try:
+                receipt = desk("submit", body, state["token"], problem=problem, auth_pass=auth_pass)
+            except DeskRefusal as refusal:
+                prev_sub = (state.get("requested") or {}).get("submission_id")
                 if refusal.reason == "lease_already_submitted" and (replace or head != state.get("submitted_head") or profile_changed):
                     desk(
                         "cancel",
@@ -455,14 +444,12 @@ def submit_private(
             submitted_head=head,
             agent=agent,
             compile_profile=compile_profile or "auto",
-            requested={"pr": 0, "submission_id": submission_id, "head": head, "uploaded": False},
+            requested={"pr": 0, "submission_id": submission_id, "head": head, "uploaded": bool(receipt.get("already_received"))},
         )
         state.pop("cancelled", None)
         save(path, state)
 
         if receipt.get("already_received"):
-            state["requested"]["uploaded"] = True
-            save(path, state)
             print(f"Verification already received submission {submission_id}. Check progress with {status_command}")
             return
 
@@ -674,6 +661,7 @@ def cancel_submission(path, state, *, gist=None, challenge_token=None, expires_a
         auth_pass=auth_pass,
     )
     state["cancelled"] = True
+    state.pop("pending_direct", None)
     save(path, state)
     print(json.dumps(response, indent=2, ensure_ascii=False))
     return response

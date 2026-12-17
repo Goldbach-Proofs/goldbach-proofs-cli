@@ -330,7 +330,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                     def open_request(request, timeout):
                         if request.full_url.endswith("/api/desk/prepare-task"):
                             return io.BytesIO(json.dumps({"gap": gap}).encode())
-                        return io.BytesIO(b'{"already_received": true}')
+                        return io.BytesIO(b'{"already_received": true, "submission_id": "demo"}')
 
                     with (
                         patch("sys.argv", argv + flags),
