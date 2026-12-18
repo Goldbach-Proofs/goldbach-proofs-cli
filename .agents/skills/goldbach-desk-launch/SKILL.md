@@ -54,9 +54,9 @@ MCP 服务由 CLI 原生提供（纯 Python 标准库，零外部依赖）：
 | :--- | :--- | :--- |
 | 查看公开与 `reserve` 研究台（`goldbach_list_desks` / `goldbach_get_desk`） | ✅ | ✅ |
 | 预检 & 创建新研究台（`POST /api/v1/desks`，含初始路线） | ✅ | ✅ |
-| 更新动态创建的研究台元数据、切换 `reserve` ↔ `public` | ✅ | ✅ |
+| 更新研究台文案资料（动态桌及非 `goldbach` 静态种子桌的 `title`/`question`/`summary`/`formula`/`background`/`materials`）；动态桌切换 `reserve` ↔ `public` | ✅ | ✅ |
 | 在研究台上新建路线（`POST /api/v1/routes`）与发题（`POST /api/v1/tasks`，初始分 `points_base` 默认 1） | ✅（发题 `points_base` ≤ 500） | ✅（发题/改题 `points_base` ≤ 100000） |
-| 修改既有静态种子研究台 / 事后改题初始分（`PATCH` `points_base`） / 删除研究台（`deleted`） / `skip_lean_check` | ❌（403） | ✅ |
+| 切换静态种子研究台可见性（`reserve` ↔ `public`） / 事后改题初始分（`PATCH` `points_base`） / 删除研究台（`deleted`） / `skip_lean_check` | ❌（403） | ✅ |
 
 ## 3. 标准 6 步上研究台流程（AI 必须按序执行）
 
