@@ -19,9 +19,12 @@ from goldbach_cli.http_auth import DeskRefusal
 
 class HeartbeatSelfHealTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = self.tmp / "display-reports-v1.json"
-        self.enterContext(patch.object(heartbeat, "user_display_report_store_path", return_value=self.store))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = Path(directory.name) / "display-reports-v1.json"
+        store_path = patch.object(heartbeat, "user_display_report_store_path", return_value=self.store)
+        store_path.start()
+        self.addCleanup(store_path.stop)
 
     def test_report_auto_switches_on_409_from_legacy_server_and_persists_state(self) -> None:
         calls: list[tuple[str, dict, str]] = []
