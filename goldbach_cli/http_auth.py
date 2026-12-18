@@ -209,6 +209,50 @@ def post_control_plane_hard_flag(task_id, payload, *, auth_pass=None, bearer_tok
         raise SystemExit(f"Could not reach Goldbach server: {reason}") from None
 
 
+def post_control_plane_task_rating(task_id, payload, *, auth_pass=None, bearer_token=None, base_url=None):
+    from . import __version__
+
+    target_base = (base_url or SITE).rstrip("/")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "User-Agent": f"goldbach-proofs-cli/{__version__}",
+        "X-Goldbach-Channel": "cli",
+        "X-Goldbach-Client-Name": "goldbach-cli",
+        "X-Goldbach-Client-Version": str(__version__),
+    }
+    staging_auth = staging_auth_header()
+    if staging_auth:
+        headers["X-Goldbach-Staging-Auth"] = staging_auth
+    if bearer_token:
+        headers["Authorization"] = "Bearer " + bearer_token.strip()
+    elif auth_pass:
+        headers["X-Goldbach-Auth"] = auth_pass
+    req = urllib.request.Request(
+        f"{target_base}/api/v1/tasks/{urllib.parse.quote(str(task_id), safe='')}/rating",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as response:
+            return json.loads(_read_decoded(response))
+    except urllib.error.HTTPError as error:
+        try:
+            body = json.loads(_read_decoded(error, 8192))
+            code = body.get("error", "request refused") if isinstance(body, dict) else "request refused"
+            msg = body.get("message", "") if isinstance(body, dict) else ""
+        except (ValueError, AttributeError):
+            body = {}
+            code = "request refused"
+            msg = ""
+        raise DeskRefusal("rate-task", error.code, code, hint=msg, details=body if isinstance(body, dict) else {}) from None
+    except (urllib.error.URLError, TimeoutError) as error:
+        reason = getattr(error, "reason", error)
+        raise SystemExit(f"Could not reach Goldbach server: {reason}") from None
+
+
 def load_public_json(opener, url, *, attempts=3):
     headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
     staging_auth = staging_auth_header()

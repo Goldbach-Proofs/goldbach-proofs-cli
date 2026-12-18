@@ -663,6 +663,117 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(who["auth_method"], "contributor_pass")
         self.assertTrue(who["agent_exchange"]["can_submit"])
 
+    def test_mcp_task_rating_tools_and_client_info_capture(self) -> None:
+        captured: list[tuple[str, str, dict, dict, dict]] = []
+
+        def fake_request(method, path, *, params=None, json_body=None, extra_headers=None, **kwargs):
+            captured.append((method, path, params or {}, json_body or {}, dict(extra_headers or {})))
+            if method == "POST" and path.endswith("/rating"):
+                return {
+                    "action": "created",
+                    "task_id": "L-goldbach-r1",
+                    "rating": {
+                        "id": "rt-1",
+                        "stars": json_body["stars"],
+                        "feedback": json_body["feedback"],
+                        "model": json_body["model"],
+                    },
+                    "rating_summary": {
+                        "rating_count": 1,
+                        "avg_stars": float(json_body["stars"]),
+                        "label_key": "overwhelmingly_positive",
+                        "label_zh": "好评如潮",
+                    },
+                }
+            if method == "GET" and path.endswith("/rating"):
+                return {
+                    "task_id": "L-goldbach-r1",
+                    "authenticated": True,
+                    "rating_summary": {"rating_count": 1, "avg_stars": 5.0, "label_zh": "好评如潮"},
+                    "my_rating": {"stars": 5, "feedback": "私密反馈"},
+                }
+            if method == "GET" and path == "/api/v1/task-ratings/board":
+                return {
+                    "total": 2,
+                    "limit": 1,
+                    "offset": 0,
+                    "items": [{"task_id": "L-goldbach-r1", "rating_summary": {"label_zh": "好评如潮"}}],
+                }
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        fake_client = MagicMock()
+        fake_client.request.side_effect = fake_request
+        server = mcp_server.GoldbachMcpServer(fake_client)
+
+        # initialize captures clientInfo for backend provenance
+        init_resp = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "clientInfo": {"name": "antigravity", "version": "2.0.0"},
+                },
+            }
+        )
+        self.assertEqual(init_resp["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(server.client_name, "antigravity")
+        self.assertEqual(server.client_version, "2.0.0")
+
+        # tools/list exposes the 3 rating tools
+        list_resp = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        names = {t["name"] for t in list_resp["result"]["tools"]}
+        self.assertTrue({"goldbach_rate_task", "goldbach_get_task_rating", "goldbach_list_task_ratings"} <= names)
+
+        # Local validation rejects invalid stars & >100 char feedback before hitting network
+        for bad_stars in (0, 6, True, "5"):
+            is_err, err = server.call_tool("goldbach_rate_task", {"task_id": "L-goldbach-r1", "stars": bad_stars})
+            self.assertTrue(is_err)
+            self.assertEqual(err["error"], "invalid_stars")
+        is_err, err = server.call_tool(
+            "goldbach_rate_task",
+            {"task_id": "L-goldbach-r1", "stars": 5, "feedback": "字" * 101},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(err["error"], "invalid_feedback")
+        self.assertEqual(len(captured), 0)
+
+        # Valid AI rating passes normalized feedback + provenance headers
+        is_err, ok_res = server.call_tool(
+            "goldbach_rate_task",
+            {
+                "task_id": "L-goldbach-r1",
+                "stars": 5,
+                "feedback": "  题面清晰\n适合作为基准题  ",
+                "model": "gemini-2.5-pro",
+                "harness": "antigravity",
+            },
+        )
+        self.assertFalse(is_err, ok_res)
+        self.assertEqual(ok_res["rating_summary"]["label_zh"], "好评如潮")
+        method, path, _, body, hdrs = captured[-1]
+        self.assertEqual(method, "POST")
+        self.assertEqual(path, "/api/v1/tasks/L-goldbach-r1/rating")
+        self.assertEqual(body["stars"], 5)
+        self.assertEqual(body["feedback"], "题面清晰 适合作为基准题")
+        self.assertEqual(body["rater_type"], "ai")
+        self.assertEqual(body["source_channel"], "mcp")
+        self.assertEqual(body["client_name"], "antigravity")
+        self.assertEqual(body["client_version"], "2.0.0")
+        self.assertEqual(hdrs["X-Goldbach-Channel"], "mcp")
+        self.assertEqual(hdrs["X-Goldbach-Client-Name"], "antigravity")
+
+        # Get single task rating & list board with pagination hint
+        is_err, get_res = server.call_tool("goldbach_get_task_rating", {"task_id": "L-goldbach-r1", "model": "gemini-2.5-pro"})
+        self.assertFalse(is_err, get_res)
+        self.assertEqual(get_res["my_rating"]["stars"], 5)
+
+        is_err, board_res = server.call_tool("goldbach_list_task_ratings", {"desk": "goldbach", "limit": 1, "offset": 0})
+        self.assertFalse(is_err, board_res)
+        self.assertTrue(board_res["has_more"])
+        self.assertEqual(board_res["next_offset"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

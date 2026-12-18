@@ -33,7 +33,13 @@ from .config import (
     pending_claim_path,
     submission_telemetry,
 )
-from .http_auth import desk, ensure_contributor_pass, post_control_plane_hard_flag, release_quietly
+from .http_auth import (
+    desk,
+    ensure_contributor_pass,
+    post_control_plane_hard_flag,
+    post_control_plane_task_rating,
+    release_quietly,
+)
 from .models import fetch_models, lint_model_id, print_models
 from .catalogue import (
     catalogue_status,
@@ -207,6 +213,19 @@ def main():
     flag_hard.add_argument("--harness", default="", help="optional harness name")
     flag_hard.add_argument("--problem", help="problem desk slug (auto-inferred from gap ID when omitted)")
     flag_hard.add_argument("--v3-token", default="", help="optional Control-Plane bearer token instead of GitHub contributor pass")
+    rate_task = modes.add_parser(
+        "rate-task",
+        help="rate a task 1..5 stars with optional <=100-char private feedback (admin-only)",
+    )
+    rate_task.add_argument("gap", help="task / lemma ID (e.g. L-goldbach-...)")
+    rate_task.add_argument("--stars", required=True, type=int, choices=(1, 2, 3, 4, 5), help="star rating 1..5")
+    rate_task.add_argument("--feedback", default="", help="optional private feedback (<=100 Unicode chars, admin-only)")
+    rate_task.add_argument("--model", default="", help="AI model identifier (e.g. claude-opus-4-6)")
+    rate_task.add_argument("--harness", default="", help="optional harness name")
+    rate_task.add_argument("--rater-type", choices=("ai", "human"), default="ai", help="rater type: ai (default) or human")
+    rate_task.add_argument("--problem", help="problem desk slug (auto-inferred from gap ID when omitted)")
+    rate_task.add_argument("--url", default="", help="optional control-plane base URL override")
+    rate_task.add_argument("--v3-token", default="", help="optional Control-Plane bearer token instead of GitHub contributor pass")
     submit_gap = modes.add_parser("submit-gap", help="submit a .tar.gz/.zip proof archive or directory directly")
     submit_gap.add_argument("archive", type=Path, help="Path to .tar.gz / .tgz / .zip proof bundle or directory")
     submit_gap.add_argument("--problem", default="goldbach", help="Desk slug (default: goldbach)")
@@ -428,6 +447,35 @@ def main():
             },
             auth_pass=auth_pass,
             bearer_token=bearer or None,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if args.action == "rate-task":
+        if not GAP_ID.fullmatch(args.gap):
+            parser.error("invalid Goldbach lemma ID")
+        feedback = " ".join(str(args.feedback or "").replace("\r\n", "\n").replace("\r", "\n").split())
+        if len(feedback) > 100:
+            parser.error(f"--feedback must be at most 100 Unicode characters (got {len(feedback)})")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in feedback):
+            parser.error("--feedback contains disallowed control characters")
+        args.problem = infer_problem_for_gap(args.gap, args.problem)
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.problem):
+            parser.error("Provide a valid problem slug.")
+        bearer = (args.v3_token or "").strip()
+        auth_pass = None if bearer else ensure_contributor_pass(args.problem, authenticated_login())
+        res = post_control_plane_task_rating(
+            args.gap,
+            {
+                "stars": args.stars,
+                "feedback": feedback,
+                "rater_type": args.rater_type,
+                "model": (args.model or "").strip(),
+                "harness": (args.harness or "").strip(),
+                "source_channel": "cli",
+            },
+            auth_pass=auth_pass,
+            bearer_token=bearer or None,
+            base_url=(args.url or "").strip() or None,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
