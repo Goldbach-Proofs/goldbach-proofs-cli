@@ -81,6 +81,31 @@ def _format_ban_hint(body):
     return "; ".join(parts)
 
 
+def _task_closed_hint(body):
+    # Only translate known codes. Keep arbitrary server fields in DeskRefusal.details.
+    detail = body.get("task_closed_detail")
+    if isinstance(detail, str):
+        hint = {
+            "closed": "the task lifecycle is closed",
+            "statement_drift": "the listed statement does not match the open record",
+            "missing_opening": "the task has no opening record",
+            "no_binding": "the task has no active lifecycle binding",
+        }.get(detail)
+        if hint:
+            return hint
+    status = body.get("gap_status")
+    if isinstance(status, str):
+        return {
+            "claims_closed": "claims are closed",
+            "cut_inactive": "the generated task is no longer active",
+            "proved": "the task is already proved",
+            "refuted": "the task has been refuted",
+            "reward_window_closed": "the reward window has closed",
+            "statement_changed": "the task statement changed",
+        }.get(status, "")
+    return ""
+
+
 def _read_decoded(response, limit=None):
     raw = response.read() if limit is None else response.read(limit)
     if raw and (getattr(response, "headers", None) or {}).get("Content-Encoding", "").strip().lower() == "gzip":
@@ -156,6 +181,8 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
                 detail_msg = str(body.get("reason") or body.get("message") or "").strip()
                 if detail_msg and detail_msg != str(message):
                     hint = detail_msg
+                elif error.code == 409 and message == "task_closed":
+                    hint = _task_closed_hint(body)
             raise DeskRefusal(
                 action,
                 error.code,
