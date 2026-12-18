@@ -26,6 +26,7 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .config import COMPILE_PROFILES, add_telemetry_arguments, submission_telemetry
+from .lean_guard import check_source_memory_and_option_guards
 
 DEFAULT_URL = "https://www.goldbach.tech"
 
@@ -94,10 +95,11 @@ class ApiError(RuntimeError):
 
 
 class Client:
-    def __init__(self, base_url: str, token: str = "", unix_socket: str = ""):
+    def __init__(self, base_url: str, token: str = "", unix_socket: str = "", contributor_pass: str = ""):
         self.base_url = base_url.rstrip("/")
         self.token = token.strip()
         self.unix_socket = unix_socket.strip()
+        self.contributor_pass = contributor_pass.strip()
 
     def request(
         self,
@@ -108,6 +110,7 @@ class Client:
         json_body: Any = None,
         raw_body: bytes | None = None,
         content_type: str | None = None,
+        extra_headers: dict[str, str] | None = None,
         timeout: float = 60.0,
     ) -> Any:
         if params:
@@ -120,6 +123,12 @@ class Client:
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
+        elif self.contributor_pass:
+            headers["X-Goldbach-Auth"] = self.contributor_pass
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                if hv is not None and hv != "":
+                    headers[hk] = str(hv)
         body: bytes | None = raw_body
         if json_body is not None:
             body = json.dumps(json_body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -128,36 +137,52 @@ class Client:
             headers["Content-Type"] = content_type
 
         cenc = ""
-        if self.unix_socket:
-            conn = UnixHTTPConnection(self.unix_socket, timeout=timeout)
-            try:
-                conn.request(method, path, body=body, headers=headers)
-                resp = conn.getresponse()
-                status = resp.status
-                raw = resp.read()
-                ctype = resp.getheader("Content-Type") or ""
-                cenc = resp.getheader("Content-Encoding") or ""
-            finally:
-                conn.close()
-        else:
-            url = self.base_url + path
-            req = Request(url, data=body, headers=headers, method=method)
-            host = urlparse(url).hostname or ""
-            opener = build_opener(ProxyHandler({})) if host in ("127.0.0.1", "localhost", "::1") else None
-            try:
-                ctx = opener.open(req, timeout=timeout) if opener else urlopen(req, timeout=timeout)
-                with ctx as resp:
+        retry_attempts = 3 if method.upper() == "GET" and not self.unix_socket else 1
+        for attempt in range(retry_attempts):
+            retry_after_hdr = None
+            if self.unix_socket:
+                conn = UnixHTTPConnection(self.unix_socket, timeout=timeout)
+                try:
+                    conn.request(method, path, body=body, headers=headers)
+                    resp = conn.getresponse()
                     status = resp.status
                     raw = resp.read()
-                    ctype = resp.headers.get("Content-Type") or ""
-                    cenc = resp.headers.get("Content-Encoding") or ""
-            except HTTPError as err:
-                status = err.code
-                raw = err.read()
-                ctype = err.headers.get("Content-Type") or ""
-                cenc = err.headers.get("Content-Encoding") or ""
-            except URLError as err:
-                raise SystemExit(f"Connection failed ({url}): {err.reason}")
+                    ctype = resp.getheader("Content-Type") or ""
+                    cenc = resp.getheader("Content-Encoding") or ""
+                finally:
+                    conn.close()
+            else:
+                url = self.base_url + path
+                req = Request(url, data=body, headers=headers, method=method)
+                host = urlparse(url).hostname or ""
+                opener = build_opener(ProxyHandler({})) if host in ("127.0.0.1", "localhost", "::1") else None
+                try:
+                    ctx = opener.open(req, timeout=timeout) if opener else urlopen(req, timeout=timeout)
+                    with ctx as resp:
+                        status = resp.status
+                        raw = resp.read()
+                        ctype = resp.headers.get("Content-Type") or ""
+                        cenc = resp.headers.get("Content-Encoding") or ""
+                except HTTPError as err:
+                    status = err.code
+                    retry_after_hdr = err.headers.get("Retry-After") if err.headers else None
+                    raw = err.read()
+                    ctype = err.headers.get("Content-Type") or ""
+                    cenc = err.headers.get("Content-Encoding") or ""
+                except URLError as err:
+                    raise SystemExit(f"Connection failed ({url}): {err.reason}")
+            if attempt + 1 < retry_attempts and status in (429, 502, 503, 504):
+                delay = float(min(4, attempt + 1))
+                if status == 429 and retry_after_hdr:
+                    try:
+                        parsed_ra = float(str(retry_after_hdr).strip())
+                        if parsed_ra > 0:
+                            delay = min(60.0, max(1.0, parsed_ra))
+                    except ValueError:
+                        pass
+                time.sleep(delay)
+                continue
+            break
 
         if raw and cenc.strip().lower() == "gzip":
             try:
@@ -380,6 +405,14 @@ def local_preflight(
             hit = forb_re.search(cleaned)
             if hit:
                 errors.append(f"{relpath}: forbidden token {hit.group(0)!r}")
+        errors.extend(
+            check_source_memory_and_option_guards(
+                text,
+                len(raw),
+                label=relpath,
+                max_file_bytes=max_file,
+            )
+        )
         if relpath == entry_file and not THEOREM_DECL_RE.search(text):
             errors.append(f"{relpath}: missing theorem declaration")
 

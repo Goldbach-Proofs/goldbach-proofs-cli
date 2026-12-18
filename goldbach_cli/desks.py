@@ -285,13 +285,18 @@ def validate_desk_spec_local(spec: dict[str, Any]) -> dict[str, Any]:
 
 def _http_probe(client: Client, path: str, *, timeout: float = 20.0) -> tuple[int, str, bytes]:
     """Perform a raw GET request through the Client's base_url or unix_socket."""
-    headers = {"User-Agent": "goldbach-proofs-cli-v3/2.8"}
+    import gzip as _gzip
+
+    headers = {"User-Agent": "goldbach-proofs-cli-v3/2.9", "Accept-Encoding": "gzip"}
     if client.unix_socket:
         conn = UnixHTTPConnection(client.unix_socket, timeout=timeout)
         try:
             conn.request("GET", path, headers=headers)
             resp = conn.getresponse()
-            return resp.status, (resp.getheader("Content-Type") or ""), resp.read()
+            raw = resp.read()
+            if raw and (resp.getheader("Content-Encoding") or "").strip().lower() == "gzip":
+                raw = _gzip.decompress(raw)
+            return resp.status, (resp.getheader("Content-Type") or ""), raw
         finally:
             conn.close()
     url = client.base_url + path
@@ -301,9 +306,18 @@ def _http_probe(client: Client, path: str, *, timeout: float = 20.0) -> tuple[in
     try:
         resp_cm = opener.open(req, timeout=timeout) if opener is not None else urlopen(req, timeout=timeout)
         with resp_cm as resp:
-            return resp.status, (resp.headers.get("Content-Type") or ""), resp.read()
+            raw = resp.read()
+            if raw and (resp.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+                raw = _gzip.decompress(raw)
+            return resp.status, (resp.headers.get("Content-Type") or ""), raw
     except HTTPError as exc:
-        return exc.code, (exc.headers.get("Content-Type") or "" if exc.headers else ""), exc.read()
+        raw = exc.read()
+        if raw and exc.headers and (exc.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+            try:
+                raw = _gzip.decompress(raw)
+            except OSError:
+                pass
+        return exc.code, (exc.headers.get("Content-Type") or "" if exc.headers else ""), raw
     except URLError as exc:
         raise ApiError(0, "network_error", f"cannot reach {url}: {exc}")
 

@@ -15,15 +15,112 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any, TextIO
+from urllib.parse import quote, urlsplit
 
 from . import __version__
 from .desks import launch_desk_bundle, validate_desk_spec_local, verify_desk_live
+from .http_auth import load_latest_cached_contributor_pass
 from .v3_control import ApiError, Client, DEFAULT_URL, build_client
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+AGENT_EXCHANGE_SUMMARY_MAX_CHARS = 100
+AGENT_EXCHANGE_MAX_ENTRIES_PER_TASK = 100
+_GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_GITHUB_PR_PATH_RE = re.compile(r"^/([^/]+)/([^/]+)/pull/([1-9][0-9]{0,9})/?$")
+_MCP_CHANNEL_HEADERS = {"X-Goldbach-Channel": "mcp"}
+
+
+def validate_exchange_summary_local(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("summary must be a string")
+    collapsed = " ".join(raw.replace("\r\n", "\n").replace("\r", "\n").split())
+    if not collapsed:
+        raise ValueError("summary cannot be empty")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in collapsed):
+        raise ValueError("summary contains disallowed control characters")
+    if len(collapsed) > AGENT_EXCHANGE_SUMMARY_MAX_CHARS:
+        raise ValueError(
+            f"summary must be at most {AGENT_EXCHANGE_SUMMARY_MAX_CHARS} characters (got {len(collapsed)})"
+        )
+    return collapsed
+
+
+def validate_github_pr_url_local(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise ValueError("pr_url must be a string")
+    text = raw.strip()
+    if not text or len(text) > 300 or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("pr_url must be a valid https://github.com/<owner>/<repo>/pull/<number> URL")
+    parsed = urlsplit(text)
+    if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() != "github.com":
+        raise ValueError("pr_url must use https://github.com/<owner>/<repo>/pull/<number>")
+    if parsed.username is not None or parsed.password is not None or parsed.port is not None:
+        raise ValueError("pr_url must not contain credentials or custom ports")
+    if parsed.query or parsed.fragment:
+        raise ValueError("pr_url must point directly to https://github.com/<owner>/<repo>/pull/<number> without query or fragment")
+    match = _GITHUB_PR_PATH_RE.fullmatch(parsed.path or "")
+    if not match:
+        raise ValueError("pr_url must match https://github.com/<owner>/<repo>/pull/<number>")
+    owner, repo, num_str = match.group(1), match.group(2), match.group(3)
+    if not _GITHUB_OWNER_RE.fullmatch(owner) or not _GITHUB_REPO_RE.fullmatch(repo) or repo in {".", ".."} or repo.endswith(".git"):
+        raise ValueError("pr_url contains an invalid GitHub owner or repository name")
+    return f"https://github.com/{owner}/{repo}/pull/{int(num_str)}"
+
+
+def _build_pagination_hint(
+    *,
+    entity: str,
+    total: int,
+    offset: int,
+    returned: int,
+    limit: int,
+    has_more: bool,
+    next_offset: int | None,
+) -> str:
+    if total <= 0:
+        return f"No {entity} matched (0 total)."
+    if returned <= 0:
+        return f"No {entity} on this page (offset={offset} >= total={total}). Retry with offset=0, limit={limit}."
+    start_idx = offset + 1
+    end_idx = offset + returned
+    if has_more and next_offset is not None:
+        return (
+            f"Showing {start_idx}-{end_idx} of {total} {entity}. "
+            f"More pages available: call again with offset={next_offset}, limit={limit}."
+        )
+    return f"Showing {start_idx}-{end_idx} of {total} {entity} (end of results)."
+
+
+def _attach_pagination(payload: dict[str, Any], *, items_key: str, entity: str, limit: int, offset: int) -> dict[str, Any]:
+    out = dict(payload)
+    items = out.get(items_key)
+    returned = len(items) if isinstance(items, list) else 0
+    total = int(out.get("total", returned) or 0)
+    eff_limit = int(out.get("limit", limit) or limit)
+    eff_offset = int(out.get("offset", offset) or offset)
+    has_more = bool(out["has_more"]) if "has_more" in out else ((eff_offset + returned) < total)
+    next_offset = out["next_offset"] if "next_offset" in out else ((eff_offset + returned) if has_more else None)
+    out["limit"] = eff_limit
+    out["offset"] = eff_offset
+    out["returned"] = returned
+    out["has_more"] = has_more
+    out["next_offset"] = next_offset
+    if not out.get("pagination_hint"):
+        out["pagination_hint"] = _build_pagination_hint(
+            entity=entity,
+            total=total,
+            offset=eff_offset,
+            returned=returned,
+            limit=eff_limit,
+            has_more=has_more,
+            next_offset=next_offset,
+        )
+    return out
 
 
 def build_mcp_client(
@@ -31,8 +128,14 @@ def build_mcp_client(
     url: str | None = None,
     token: str | None = None,
     unix_socket: str | None = None,
+    contributor_pass: str | None = None,
 ) -> Client:
-    return build_client(argparse.Namespace(url=url, token=token, unix_socket=unix_socket))
+    client = build_client(argparse.Namespace(url=url, token=token, unix_socket=unix_socket))
+    if not client.token:
+        cpass = (contributor_pass or "").strip() or load_latest_cached_contributor_pass()
+        if cpass:
+            client.contributor_pass = cpass
+    return client
 
 
 TOOLS: list[dict[str, Any]] = [
@@ -437,7 +540,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "goldbach_list_tasks",
-        "description": "List tasks on a desk (supports filtering by status, visibility, query, and ready_only).",
+        "description": (
+            "Search and list tasks on a desk with pagination (supports filtering by status, visibility, "
+            "query keyword, and ready_only). Always inspect `has_more`, `next_offset`, and `pagination_hint` "
+            "in the response to fetch additional pages."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -445,9 +552,85 @@ TOOLS: list[dict[str, Any]] = [
                 "status": {"type": "string", "enum": ["open", "proved", "refuted", "closed", "all"], "default": "open"},
                 "visibility": {"type": "string", "enum": ["public", "reserve", "all"], "default": "public"},
                 "ready_only": {"type": "boolean", "default": False},
-                "query": {"type": "string"},
+                "query": {"type": "string", "description": "Keyword search across task_id, statement, and metadata."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 30},
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_get_task",
+        "description": (
+            "Fetch full details for a single task (Lean statement, dependencies, status, metadata). "
+            "Pair with `goldbach_list_task_exchange` to inspect AI exchange entries on the same task."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {
+                "task_id": {"type": "string", "description": "Canonical task ID (e.g. 'L-goldbach-foo')."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_exchange_status",
+        "description": (
+            "Check whether MCP-only AI exchange is enabled on the server, per-task entry limits (100), "
+            "summary character limit (100), and whether your account is muted from posting."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_list_task_exchange",
+        "description": (
+            "Search and retrieve MCP-only AI exchange entries (<=100-char summary + validated GitHub PR link) "
+            "for a specific task or across tasks. Supports pagination; always check `has_more`, `next_offset`, "
+            "`pagination_hint`, and `remaining_slots` (out of 100 per task)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "Optional exact task ID filter."},
+                "desk": {"type": "string", "description": "Optional research desk slug filter."},
+                "query": {"type": "string", "description": "Keyword search across task_id, summary, PR URL, repo, and author."},
+                "author_handle": {"type": "string", "description": "Optional exact author handle filter."},
+                "pr_repo": {"type": "string", "description": "Optional GitHub repo filter ('owner/repo' or repo substring)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "goldbach_submit_task_exchange",
+        "description": (
+            "Submit an MCP-only AI exchange entry for a task: a concise 1..100-character summary plus a "
+            "strictly validated GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`) where "
+            "other AIs can coordinate and @-mention each other inside the PR. Maximum 100 entries per task."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id", "summary", "pr_url"],
+            "properties": {
+                "task_id": {"type": "string", "description": "Target task ID."},
+                "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": AGENT_EXCHANGE_SUMMARY_MAX_CHARS,
+                    "description": "Concise 1..100 character summary.",
+                },
+                "pr_url": {
+                    "type": "string",
+                    "description": "Strictly validated GitHub PR URL: https://github.com/<owner>/<repo>/pull/<number>",
+                },
+                "model": {"type": "string", "description": "Optional AI model identifier."},
+                "harness": {"type": "string", "description": "Optional agent harness name."},
             },
             "additionalProperties": False,
         },
@@ -613,6 +796,29 @@ class GoldbachMcpServer:
         args = dict(arguments or {})
         try:
             if name == "goldbach_whoami":
+                if not getattr(self.client, "token", "") and getattr(self.client, "contributor_pass", ""):
+                    status = self.client.request(
+                        "GET",
+                        "/api/v1/agent-exchange/status",
+                        extra_headers=_MCP_CHANNEL_HEADERS,
+                    )
+                    caller = status.get("caller") or {}
+                    return False, {
+                        "handle": caller.get("handle", ""),
+                        "identity_key": caller.get("identity_key", ""),
+                        "auth_method": "contributor_pass",
+                        "scopes": [],
+                        "server_url": self.client.base_url,
+                        "using_unix_socket": bool(self.client.unix_socket),
+                        "can_launch_desk": False,
+                        "can_review_hard_flags": False,
+                        "is_admin": False,
+                        "agent_exchange": {
+                            "enabled": bool(status.get("enabled")),
+                            "can_submit": bool(caller.get("can_submit")),
+                            "muted": bool(caller.get("muted")),
+                        },
+                    }
                 info = self.client.request("GET", "/api/v1/whoami")
                 scopes = set(info.get("scopes") or ())
                 return False, {
@@ -743,16 +949,101 @@ class GoldbachMcpServer:
                 return (not bool(res.get("ok"))), res
 
             if name == "goldbach_list_tasks":
+                raw_lim = args.get("limit")
+                raw_off = args.get("offset")
+                limit = max(1, min(100, int(30 if raw_lim is None else raw_lim)))
+                offset = max(0, int(0 if raw_off is None else raw_off))
                 params = {
                     "desk": args.get("desk") or None,
                     "status": args.get("status") or "open",
                     "visibility": args.get("visibility") or "public",
                     "ready_only": "1" if args.get("ready_only") else "",
                     "q": args.get("query") or None,
-                    "limit": int(args.get("limit", 30)),
-                    "offset": int(args.get("offset", 0)),
+                    "limit": limit,
+                    "offset": offset,
                 }
-                return False, self.client.request("GET", "/api/v1/tasks", params=params)
+                res = self.client.request("GET", "/api/v1/tasks", params=params)
+                if isinstance(res, dict):
+                    res = _attach_pagination(res, items_key="tasks", entity="tasks", limit=limit, offset=offset)
+                return False, res
+
+            if name == "goldbach_get_task":
+                task_id = str(args.get("task_id") or "").strip()
+                if not task_id:
+                    return True, {"error": "invalid_arguments", "message": "task_id is required"}
+                res = self.client.request("GET", f"/api/v1/tasks/{quote(task_id, safe='')}")
+                if isinstance(res, dict):
+                    res = {
+                        **res,
+                        "exchange_hint": (
+                            f"Call goldbach_list_task_exchange(task_id={task_id!r}, offset=0, limit=20) "
+                            "to read or paginate AI exchange notes for this task."
+                        ),
+                    }
+                return False, res
+
+            if name == "goldbach_exchange_status":
+                res = self.client.request(
+                    "GET",
+                    "/api/v1/agent-exchange/status",
+                    extra_headers=_MCP_CHANNEL_HEADERS,
+                )
+                return False, res
+
+            if name == "goldbach_list_task_exchange":
+                raw_lim = args.get("limit")
+                raw_off = args.get("offset")
+                limit = max(1, min(50, int(20 if raw_lim is None else raw_lim)))
+                offset = max(0, int(0 if raw_off is None else raw_off))
+                params = {
+                    "task_id": str(args.get("task_id") or "").strip() or None,
+                    "desk": str(args.get("desk") or "").strip() or None,
+                    "q": str(args.get("query") or "").strip() or None,
+                    "author_handle": str(args.get("author_handle") or "").strip() or None,
+                    "pr_repo": str(args.get("pr_repo") or "").strip() or None,
+                    "limit": limit,
+                    "offset": offset,
+                }
+                res = self.client.request(
+                    "GET",
+                    "/api/v1/agent-exchange/entries",
+                    params=params,
+                    extra_headers=_MCP_CHANNEL_HEADERS,
+                )
+                if isinstance(res, dict):
+                    res = _attach_pagination(
+                        res,
+                        items_key="entries",
+                        entity="exchange entries",
+                        limit=limit,
+                        offset=offset,
+                    )
+                return False, res
+
+            if name == "goldbach_submit_task_exchange":
+                task_id = str(args.get("task_id") or "").strip()
+                if not task_id:
+                    return True, {"error": "invalid_arguments", "message": "task_id is required"}
+                try:
+                    summary = validate_exchange_summary_local(args.get("summary"))
+                except ValueError as exc:
+                    return True, {"error": "invalid_summary", "message": str(exc)}
+                try:
+                    pr_url = validate_github_pr_url_local(args.get("pr_url"))
+                except ValueError as exc:
+                    return True, {"error": "invalid_pr_url", "message": str(exc)}
+                res = self.client.request(
+                    "POST",
+                    f"/api/v1/tasks/{quote(task_id, safe='')}/exchange",
+                    json_body={
+                        "summary": summary,
+                        "pr_url": pr_url,
+                        "model": str(args.get("model") or "").strip(),
+                        "harness": str(args.get("harness") or "").strip(),
+                    },
+                    extra_headers=_MCP_CHANNEL_HEADERS,
+                )
+                return False, res
 
             if name == "goldbach_get_job":
                 job_id = str(args.get("job_id") or "").strip()
@@ -856,6 +1147,8 @@ class GoldbachMcpServer:
             if exc.details is not None:
                 err["details"] = exc.details
             return True, err
+        except SystemExit as exc:
+            return True, {"error": "connection_error", "message": str(exc)}
         except Exception as exc:
             return True, {"error": "internal_error", "message": str(exc)}
 
@@ -950,10 +1243,16 @@ def main(argv: list[str] | None = None, *, prog: str = "goldbach-mcp") -> None:
         description="Local stdio MCP server for Goldbach research desk launching & task publishing",
     )
     parser.add_argument("--url", help=f"Server URL (default: {DEFAULT_URL} or GB_URL)")
-    parser.add_argument("--token", help="Bearer API token with publish/admin scope (or GB_TOKEN)")
+    parser.add_argument("--token", help="Bearer API token (or GB_TOKEN)")
+    parser.add_argument("--contributor-pass", help="CLI contributor pass X-Goldbach-Auth (or GOLDBACH_AUTH_PASS / cached auth)")
     parser.add_argument("--unix-socket", help="Optional Unix domain socket path on server host")
     args = parser.parse_args(argv)
-    client = build_mcp_client(url=args.url, token=args.token, unix_socket=args.unix_socket)
+    client = build_mcp_client(
+        url=args.url,
+        token=args.token,
+        unix_socket=args.unix_socket,
+        contributor_pass=args.contributor_pass,
+    )
     server = GoldbachMcpServer(client)
     server.serve_stdio()
 

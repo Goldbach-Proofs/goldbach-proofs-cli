@@ -1,0 +1,62 @@
+{
+  "tasks": [
+    {
+      "id": "L-five-flow-canonical-flow-partition-switching",
+      "track": "A",
+      "role": "lemma",
+      "tier": "medium",
+      "status_kind": "mathlib_provable",
+      "route_id": "five-flow-oddness-and-balanced-valuations",
+      "program": "combinatorics",
+      "module": "Conjectures.FiveFlow.CanonicalFlowPartitionSwitching",
+      "file": "lean/Conjectures/FiveFlow/CanonicalFlowPartitionSwitching.lean",
+      "depends_on": [],
+      "source": "https://doi.org/10.1002/jgt.22065",
+      "rubric_codes": {
+        "M": "M1",
+        "Q": "Q2",
+        "V": "V1"
+      },
+      "statement": "by\n  classical\n  exact ∀ (V E : Type) [Fintype V] [Fintype E] [DecidableEq V] [DecidableEq E]\n      (t h : E → V) (c : E → Fin 4) (Z : Finset V),\n    let Cut : Finset V → Finset E := fun S =>\n      (Finset.univ : Finset E).filter (fun e : E => ¬ (t e ∈ S ↔ h e ∈ S))\n    let Deg : V → ℕ := fun v =>\n      ((Finset.univ : Finset E).filter (fun e : E => t e = v)).card +\n      ((Finset.univ : Finset E).filter (fun e : E => h e = v)).card\n    let DegC : Fin 4 → V → ℕ := fun col v =>\n      ((Finset.univ : Finset E).filter (fun e : E => c e = col ∧ t e = v)).card +\n      ((Finset.univ : Finset E).filter (fun e : E => c e = col ∧ h e = v)).card\n    let AdjF2 : V → V → Prop := fun x y =>\n      ∃ e : E, c e ≠ (1 : Fin 4) ∧ ((t e = x ∧ h e = y) ∨ (h e = x ∧ t e = y))\n    let CanonColor : Prop :=\n      (∀ v : V, DegC (1 : Fin 4) v = 1) ∧\n      (∀ v : V, v ∉ Z → DegC (2 : Fin 4) v = 1 ∧ DegC (0 : Fin 4) v + DegC (3 : Fin 4) v = 1) ∧\n      (∀ z ∈ Z, DegC (2 : Fin 4) z = 0 ∧ DegC (0 : Fin 4) z = 1 ∧ DegC (3 : Fin 4) z = 1) ∧\n      (∀ e : E, c e = (0 : Fin 4) → ¬ (t e ∈ Z ↔ h e ∈ Z)) ∧\n      (∀ z₁ ∈ Z, ∀ z₂ ∈ Z, Relation.ReflTransGen AdjF2 z₁ z₂ → z₁ = z₂)\n    let AdjH : V → V → Prop := fun x y =>\n      ∃ e : E, (c e = (1 : Fin 4) ∨ c e = (2 : Fin 4)) ∧\n        ((t e = x ∧ h e = y) ∨ (h e = x ∧ t e = y))\n    let ReachH : V → V → Prop := Relation.ReflTransGen AdjH\n    let FlowPart : Finset V → Prop := fun A =>\n      ∀ e : E, (c e = (1 : Fin 4) ∨ c e = (2 : Fin 4)) → ¬ (t e ∈ A ↔ h e ∈ A)\n    let Circ2 : (E → ZMod 2) → Prop := fun g =>\n      ∀ v : V, (∑ e : E, ((if t e = v then g e else (0 : ZMod 2)) +\n        (if h e = v then g e else (0 : ZMod 2)))) = (0 : ZMod 2)\n    let HasCycle : Finset V → Prop := fun S =>\n      ∃ g : E → ZMod 2, (∃ e : E, g e ≠ (0 : ZMod 2)) ∧\n        (∀ e : E, g e ≠ (0 : ZMod 2) → t e ∈ S ∧ h e ∈ S) ∧ Circ2 g\n    (∀ v : V, Deg v = 3) → CanonColor →\n    (∃ A : Finset V, FlowPart A) ∧\n    (∀ A : Finset V, FlowPart A →\n      A.card = ((Finset.univ : Finset V) \\ A).card ∧\n      (∀ z ∈ Z, ∃ z' ∈ Z, z' ≠ z ∧ ReachH z z' ∧ ¬ (z ∈ A ↔ z' ∈ A) ∧\n        ∀ u ∈ Z, ReachH z u → u = z ∨ u = z') ∧\n      (∀ z ∈ Z, FlowPart ((Finset.univ : Finset V).filter (fun v : V => if ReachH z v then v ∉ A else v ∈ A))) ∧\n      (∀ S : Finset V,\n        let d : ℤ := ((Cut S).card : ℤ)\n        let k : ℤ := |((S ∩ A).card : ℤ) - ((S \\ A).card : ℤ)|\n        let q : ℤ := |(((S ∩ Z) ∩ A).card : ℤ) - (((S ∩ Z) \\ A).card : ℤ)|\n        let c1 : ℤ := (((Cut S).filter (fun e : E => c e = (1 : Fin 4))).card : ℤ)\n        let c2 : ℤ := (((Cut S).filter (fun e : E => c e = (2 : Fin 4))).card : ℤ)\n        d % 2 = k % 2 ∧ k ≤ c1 ∧ c1 % 2 = k % 2 ∧ k ≤ c2 + q ∧ (c2 + q) % 2 = k % 2 ∧\n        ((3 : ℤ) * d < (5 : ℤ) * k → HasCycle S ∧ HasCycle ((Finset.univ : Finset V) \\ S))))",
+      "plain_statement": {
+        "zh": "给定有限三次多重图的规范四边染色及缺色顶点集 Z，由色一与色二边构成的子图必存在合法二染色流划分；任一流划分把总顶点均分两半、把 Z 按连通交错路径成对配对并允许沿单条路径独立翻转，且对每个顶点割满足严格的奇偶性、色一与色二边数下界，同时强制所有违背五分之三平衡割界的顶点割必为两侧导出子图均含圈的循环边割。",
+        "en": "For any canonical four-edge-coloring with deficient vertex set Z on a finite cubic multigraph, the color-one/two subgraph admits a proper two-coloring flow partition. Every flow partition splits vertices evenly, pairs Z along alternating paths with independent switching, satisfies exact parity and color cut bounds, and forces every violating cut to be cyclic."
+      },
+      "brief": {
+        "zh": "先把色一和色二的边分解成交错偶圈与连接缺色顶点的交错奇长路。逐个连通分量二染色，沿单条路同时交换两色，检查两侧点数及缺色端点怎样变化。随后对割内色一、色二边分别双计数，得到下界及其奇偶条件。最后假设割的一侧是森林，数出在这一侧诱导的二因子子图的连通分量，与违反平衡界的不等式比较。色一边数只用下界，不能一律当成等式。这给奇圈数筛查提供切换和割界工具。",
+        "en": "Split the color-one and color-two subgraph into alternating even cycles and odd paths between deficient vertices. Switch one path and track both class sizes and endpoints. Double-count internal edges of each color for parity and cut bounds. The color-one bound need not be equality. Count components of the induced two-factor forest to exclude an acyclic side of a violating cut. The resulting tools feed the oddness screen."
+      },
+      "desk": "five-flow",
+      "imports": []
+    },
+    {
+      "id": "L-five-flow-target-oddness-six-cyclic-six",
+      "track": "B",
+      "role": "target",
+      "tier": "research",
+      "status_kind": "open_conjecture",
+      "route_id": "five-flow-oddness-and-balanced-valuations",
+      "program": "combinatorics",
+      "module": "Conjectures.FiveFlow.TargetOddnessSixCyclicSix",
+      "file": "lean/Conjectures/FiveFlow/TargetOddnessSixCyclicSix.lean",
+      "depends_on": [],
+      "source": "https://www.openproblemgarden.org/op/5_flow_conjecture",
+      "rubric_codes": {
+        "M": "M3",
+        "Q": "Q2",
+        "V": "V1"
+      },
+      "statement": "by\n  classical\n  exact ∀ (V E : Type) [Fintype V] [Fintype E] [DecidableEq V] [DecidableEq E] (t h : E → V),\n    let K : Type := ZMod 5\n    let BI : (E → K) → V → K := fun f x =>\n      ∑ e : E, ((if t e = x then f e else (0 : K)) - (if h e = x then f e else (0 : K)))\n    let Full : Prop := ∃ f : E → K, (∀ v : V, BI f v = (0 : K)) ∧ ∀ e : E, f e ≠ (0 : K)\n    let Cut : Finset V → Finset E := fun S =>\n      (Finset.univ : Finset E).filter (fun e : E => ¬ (t e ∈ S ↔ h e ∈ S))\n    let Closed : Prop := ∀ S : Finset V, (Cut S).card ≠ 1\n    let Deg : V → ℕ := fun v =>\n      ((Finset.univ : Finset E).filter (fun e : E => t e = v)).card +\n      ((Finset.univ : Finset E).filter (fun e : E => h e = v)).card\n    let Circ2 : (E → ZMod 2) → Prop := fun g =>\n      ∀ v : V, (∑ e : E, ((if t e = v then g e else (0 : ZMod 2)) +\n        (if h e = v then g e else (0 : ZMod 2)))) = (0 : ZMod 2)\n    let HasCycle : Finset V → Prop := fun S =>\n      ∃ g : E → ZMod 2, (∃ e : E, g e ≠ (0 : ZMod 2)) ∧\n        (∀ e : E, g e ≠ (0 : ZMod 2) → t e ∈ S ∧ h e ∈ S) ∧ Circ2 g\n    let CycConn6 : Prop := ∀ S : Finset V, HasCycle S →\n      HasCycle ((Finset.univ : Finset V) \\ S) → 6 ≤ (Cut S).card\n    let GirthGe6 : Prop := ∀ g : E → ZMod 2, Circ2 g → (∃ e : E, g e ≠ (0 : ZMod 2)) →\n      6 ≤ ((Finset.univ : Finset E).filter (fun e : E => g e ≠ (0 : ZMod 2))).card\n    let DegC : (E → Fin 4) → Fin 4 → V → ℕ := fun c col v =>\n      ((Finset.univ : Finset E).filter (fun e : E => c e = col ∧ t e = v)).card +\n      ((Finset.univ : Finset E).filter (fun e : E => c e = col ∧ h e = v)).card\n    let AdjF2 : (E → Fin 4) → V → V → Prop := fun c x y =>\n      ∃ e : E, c e ≠ (1 : Fin 4) ∧ ((t e = x ∧ h e = y) ∨ (h e = x ∧ t e = y))\n    let CanonColor : (E → Fin 4) → Finset V → Prop := fun c Z =>\n      (∀ v : V, DegC c (1 : Fin 4) v = 1) ∧\n      (∀ v : V, v ∉ Z → DegC c (2 : Fin 4) v = 1 ∧ DegC c (0 : Fin 4) v + DegC c (3 : Fin 4) v = 1) ∧\n      (∀ z ∈ Z, DegC c (2 : Fin 4) z = 0 ∧ DegC c (0 : Fin 4) z = 1 ∧ DegC c (3 : Fin 4) z = 1) ∧\n      (∀ e : E, c e = (0 : Fin 4) → ¬ (t e ∈ Z ↔ h e ∈ Z)) ∧\n      (∀ z₁ ∈ Z, ∀ z₂ ∈ Z, Relation.ReflTransGen (AdjF2 c) z₁ z₂ → z₁ = z₂)\n    Closed → (∀ v : V, Deg v = 3) → CycConn6 → GirthGe6 →\n    (∃ (c : E → Fin 4) (Z : Finset V), CanonColor c Z ∧ Z.card ≤ 6) → Full",
+      "plain_statement": {
+        "zh": "这是一个开放问题，目前尚不知其真伪。断言每个循环六边连通、围长至少为六且容许缺色顶点数不超过六的规范四边染色的有限无桥三次多重图都必然存在模五处处非零环流。该开放前沿目标将研究范围严格限定在固定奇圈数不超过六的循环六边连通高围长三次多重图族上，是紧接奇圈数四五流定理之后尚未解决的核心未知研究前沿门槛。",
+        "en": "This statement is an open problem and is not known to be true. It asserts that every finite bridgeless cyclically six-edge-connected cubic multigraph of girth at least six admitting a canonical four-edge-coloring with at most six deficient vertices admits a nowhere-zero modular five-flow."
+      },
+      "brief": {
+        "zh": "开放目标。先用规范染色和流划分切换，把四种违规割剖面分别列出。循环六边连通仍允许两种六边割、一种七边割和一种十一边割。只比较两条割的奇偶性不足以排除所有模型。正面需要为题设下的每个图给出处处非零模五流，可与归约合用以排除这一类极小反例。负面须给出满足全部假设且无该流的图，单个失败划分不能反驳猜想。若受阻，先加强到循环八边连通并提高围长至八，研究十一边割。",
+        "en": "Open problem. Use switching and compare all four violating cut profiles of sizes six, six, seven and eleven. Pairwise parity alone is insufficient. A proof must supply a flow for every graph in scope and would exclude this class of minimal counterexamples. A refutation needs a graph meeting every hypothesis and a proof of no flow. One bad partition does not suffice. If stuck, raise both bounds to eight and analyze the eleven-cut."
+      },
+      "desk": "five-flow",
+      "imports": []
+    }
+  ]
+}

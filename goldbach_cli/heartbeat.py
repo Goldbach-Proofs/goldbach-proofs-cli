@@ -489,14 +489,34 @@ def run_heartbeat_loop(
                     if worker is not None:
                         return worker.wait()
                     raise
-                elif refusal.status in _RETRYABLE_STATUS or refusal.status == 410:
+                elif refusal.status == 410:
+                    # Drop the dead lease ID so the next tick re-registers instead of
+                    # repeatedly sending a retired lease_id to display-renew.
+                    current_lease_id = None
                     consecutive_errors += 1
                     delay = min(cadence, 10 * (2 ** min(consecutive_errors - 1, 2)))
+                    print(
+                        f"Note: {refusal}; resetting lease and retrying heartbeat in {delay}s.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                elif refusal.status in _RETRYABLE_STATUS:
+                    consecutive_errors += 1
+                    base_delay = min(cadence, 10 * (2 ** min(consecutive_errors - 1, 2)))
+                    retry_after = getattr(refusal, "retry_after", None)
+                    delay = max(base_delay, retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else base_delay
                     print(
                         f"Note: {refusal}; retrying heartbeat in {delay}s.",
                         file=sys.stderr,
                         flush=True,
                     )
+                elif 400 <= refusal.status < 500:
+                    # Non-retryable client error (e.g. repeated 401, 409 conflict, 422):
+                    # stop instead of looping indefinitely every 15s.
+                    print(refusal, file=sys.stderr, flush=True)
+                    if worker is not None:
+                        return worker.wait()
+                    raise
                 else:
                     consecutive_errors += 1
                     delay = min(cadence, 15)

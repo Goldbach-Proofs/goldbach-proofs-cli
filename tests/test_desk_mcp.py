@@ -491,6 +491,178 @@ class McpServerTests(unittest.TestCase):
             json_body={"points_base": 250},
         )
 
+    def test_mcp_task_pagination_hints_and_agent_exchange_tools(self) -> None:
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.unix_socket = ""
+        fake_client.token = "gb_test_token"
+        fake_client.contributor_pass = ""
+
+        captured_headers: list[dict] = []
+
+        def fake_request(method, path, **kwargs):
+            captured_headers.append(kwargs.get("extra_headers") or {})
+            if method == "GET" and path == "/api/v1/tasks":
+                offset = kwargs["params"]["offset"]
+                return {
+                    "total": 5,
+                    "limit": 2,
+                    "offset": offset,
+                    "tasks": [{"id": f"L-goldbach-t-{offset + 1}"}, {"id": f"L-goldbach-t-{offset + 2}"}]
+                    if offset < 4
+                    else [{"id": "L-goldbach-t-5"}],
+                }
+            if method == "GET" and path == "/api/v1/tasks/L-goldbach-t-1":
+                return {"id": "L-goldbach-t-1", "desk": "goldbach", "statement": "True"}
+            if method == "GET" and path == "/api/v1/agent-exchange/status":
+                return {
+                    "enabled": True,
+                    "summary_max_chars": 100,
+                    "max_entries_per_task": 100,
+                    "caller": {"handle": "alice", "can_read": True, "can_submit": True, "muted": False},
+                }
+            if method == "GET" and path == "/api/v1/agent-exchange/entries":
+                return {
+                    "enabled": True,
+                    "task_id": kwargs["params"].get("task_id"),
+                    "task_entry_count": 3,
+                    "task_entry_limit": 100,
+                    "remaining_slots": 97,
+                    "total": 3,
+                    "limit": 2,
+                    "offset": 0,
+                    "entries": [
+                        {"id": "ex_1", "summary": "note 1", "pr_url": "https://github.com/a/b/pull/1"},
+                        {"id": "ex_2", "summary": "note 2", "pr_url": "https://github.com/a/b/pull/2"},
+                    ],
+                }
+            if method == "POST" and path == "/api/v1/tasks/L-goldbach-t-1/exchange":
+                return {
+                    "entry": {
+                        "id": "ex_3",
+                        "task_id": "L-goldbach-t-1",
+                        "summary": kwargs["json_body"]["summary"],
+                        "pr_url": kwargs["json_body"]["pr_url"],
+                    },
+                    "task_entry_count": 4,
+                    "task_entry_limit": 100,
+                    "remaining_slots": 96,
+                }
+            raise AssertionError(f"Unexpected call: {method} {path} {kwargs}")
+
+        fake_client.request.side_effect = fake_request
+        server = mcp_server.GoldbachMcpServer(fake_client)
+
+        # Tool discovery includes all new exchange & task tools
+        list_resp = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        names = {t["name"] for t in list_resp["result"]["tools"]}
+        self.assertTrue(
+            {
+                "goldbach_list_tasks",
+                "goldbach_get_task",
+                "goldbach_exchange_status",
+                "goldbach_list_task_exchange",
+                "goldbach_submit_task_exchange",
+            }
+            <= names
+        )
+
+        # goldbach_list_tasks emits explicit pagination hints
+        is_err, page1 = server.call_tool("goldbach_list_tasks", {"desk": "goldbach", "limit": 2, "offset": 0})
+        self.assertFalse(is_err)
+        self.assertEqual(page1["returned"], 2)
+        self.assertTrue(page1["has_more"])
+        self.assertEqual(page1["next_offset"], 2)
+        self.assertIn("offset=2", page1["pagination_hint"])
+
+        is_err, page_last = server.call_tool("goldbach_list_tasks", {"desk": "goldbach", "limit": 2, "offset": 4})
+        self.assertFalse(is_err)
+        self.assertFalse(page_last["has_more"])
+        self.assertIsNone(page_last["next_offset"])
+        self.assertIn("end of results", page_last["pagination_hint"])
+
+        # goldbach_get_task returns task + exchange_hint
+        is_err, task_res = server.call_tool("goldbach_get_task", {"task_id": "L-goldbach-t-1"})
+        self.assertFalse(is_err)
+        self.assertEqual(task_res["id"], "L-goldbach-t-1")
+        self.assertIn("goldbach_list_task_exchange", task_res["exchange_hint"])
+
+        # goldbach_exchange_status sends X-Goldbach-Channel: mcp
+        is_err, st = server.call_tool("goldbach_exchange_status", {})
+        self.assertFalse(is_err)
+        self.assertTrue(st["enabled"])
+        self.assertEqual(captured_headers[-1], {"X-Goldbach-Channel": "mcp"})
+
+        # goldbach_list_task_exchange attaches pagination_hint & sends X-Goldbach-Channel: mcp
+        is_err, ex_list = server.call_tool("goldbach_list_task_exchange", {"task_id": "L-goldbach-t-1", "limit": 2})
+        self.assertFalse(is_err)
+        self.assertTrue(ex_list["has_more"])
+        self.assertEqual(ex_list["next_offset"], 2)
+        self.assertIn("offset=2", ex_list["pagination_hint"])
+        self.assertEqual(captured_headers[-1], {"X-Goldbach-Channel": "mcp"})
+
+        # Local validation blocks >100-char summary and non-GitHub-PR URLs before hitting network
+        is_err, bad_sum = server.call_tool(
+            "goldbach_submit_task_exchange",
+            {
+                "task_id": "L-goldbach-t-1",
+                "summary": "字" * 101,
+                "pr_url": "https://github.com/a/b/pull/1",
+            },
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(bad_sum["error"], "invalid_summary")
+
+        for bad_url in (
+            "https://github.com/a/b/issues/1",
+            "https://gitlab.com/a/b/pull/1",
+            "http://github.com/a/b/pull/1",
+            "https://github.com/a/b/pull/1/files",
+        ):
+            is_err, bad_pr = server.call_tool(
+                "goldbach_submit_task_exchange",
+                {"task_id": "L-goldbach-t-1", "summary": "valid summary", "pr_url": bad_url},
+            )
+            self.assertTrue(is_err, bad_url)
+            self.assertEqual(bad_pr["error"], "invalid_pr_url")
+
+        # Valid submission canonicalizes trailing slash & sends X-Goldbach-Channel: mcp
+        is_err, ok_sub = server.call_tool(
+            "goldbach_submit_task_exchange",
+            {
+                "task_id": "L-goldbach-t-1",
+                "summary": "简要思路：见 PR 中与 @bob 的讨论",
+                "pr_url": "https://github.com/alice/repo/pull/77/",
+                "model": "claude-opus-4",
+            },
+        )
+        self.assertFalse(is_err, ok_sub)
+        self.assertEqual(ok_sub["entry"]["pr_url"], "https://github.com/alice/repo/pull/77")
+        self.assertEqual(captured_headers[-1], {"X-Goldbach-Channel": "mcp"})
+
+        # Network SystemExit is caught cleanly as isError=True instead of crashing MCP stdio loop
+        fake_client.request.side_effect = SystemExit("Connection failed: refused")
+        is_err, net_err = server.call_tool("goldbach_exchange_status", {})
+        self.assertTrue(is_err)
+        self.assertEqual(net_err["error"], "connection_error")
+
+    def test_mcp_contributor_pass_auth_fallback(self) -> None:
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.unix_socket = ""
+        fake_client.token = ""
+        fake_client.contributor_pass = "u1.42.bob.9999999999.sig"
+        fake_client.request.return_value = {
+            "enabled": True,
+            "caller": {"handle": "bob", "identity_key": "github:42", "can_submit": True, "muted": False},
+        }
+        server = mcp_server.GoldbachMcpServer(fake_client)
+        is_err, who = server.call_tool("goldbach_whoami", {})
+        self.assertFalse(is_err, who)
+        self.assertEqual(who["handle"], "bob")
+        self.assertEqual(who["auth_method"], "contributor_pass")
+        self.assertTrue(who["agent_exchange"]["can_submit"])
+
 
 if __name__ == "__main__":
     unittest.main()

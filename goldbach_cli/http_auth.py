@@ -37,12 +37,27 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class DeskRefusal(SystemExit):
-    def __init__(self, action, status, reason, *, hint="", details=None):
+    def __init__(self, action, status, reason, *, hint="", details=None, retry_after=None):
         self.status = status
         self.reason = reason
         self.details = details or {}
+        self.retry_after = retry_after
         suffix = f" ({hint})" if hint else ""
         super().__init__(f"Desk {action} failed ({status}): {reason}{suffix}")
+
+
+def _parse_retry_after(headers, default: float) -> float:
+    raw = None
+    if headers is not None:
+        raw = headers.get("Retry-After")
+    if raw is not None:
+        try:
+            val = float(str(raw).strip())
+            if val > 0:
+                return min(60.0, max(1.0, val))
+        except ValueError:
+            pass
+    return default
 
 
 def staging_auth_header():
@@ -108,8 +123,14 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
                 return json.loads(_read_decoded(response))
         except urllib.error.HTTPError as error:
+            retry_after = _parse_retry_after(error.headers, min(4.0, float(attempt + 1))) if error.code == 429 else None
             if attempt + 1 < attempts and error.code in retry_codes:
-                time.sleep(min(4, attempt + 1))
+                try:
+                    error.close()
+                except Exception:
+                    pass
+                delay = retry_after if retry_after is not None else min(4, attempt + 1)
+                time.sleep(delay)
                 continue
             try:
                 body = json.loads(_read_decoded(error, 8192))
@@ -135,7 +156,14 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
                 detail_msg = str(body.get("reason") or body.get("message") or "").strip()
                 if detail_msg and detail_msg != str(message):
                     hint = detail_msg
-            raise DeskRefusal(action, error.code, message, hint=hint, details=body if isinstance(body, dict) else {}) from None
+            raise DeskRefusal(
+                action,
+                error.code,
+                message,
+                hint=hint,
+                details=body if isinstance(body, dict) else {},
+                retry_after=retry_after,
+            ) from None
         except (urllib.error.URLError, TimeoutError) as error:
             if attempt + 1 < attempts:
                 time.sleep(1)
@@ -181,17 +209,29 @@ def post_control_plane_hard_flag(task_id, payload, *, auth_pass=None, bearer_tok
         raise SystemExit(f"Could not reach Goldbach server: {reason}") from None
 
 
-def load_public_json(opener, url):
+def load_public_json(opener, url, *, attempts=3):
     headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
     staging_auth = staging_auth_header()
     if staging_auth and isinstance(url, str) and url.startswith(SITE + "/"):
         headers["X-Goldbach-Staging-Auth"] = staging_auth
-    request = urllib.request.Request(url, headers=headers)
-    with opener.open(request, timeout=30) as response:
-        content = response.read()
-        if response.headers.get("Content-Encoding") == "gzip":
-            content = gzip.decompress(content)
-    return json.loads(content)
+    for attempt in range(max(1, int(attempts))):
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with opener.open(request, timeout=30) as response:
+                content = response.read()
+                if (getattr(response, "headers", None) or {}).get("Content-Encoding", "").strip().lower() == "gzip":
+                    content = gzip.decompress(content)
+            return json.loads(content)
+        except urllib.error.HTTPError as error:
+            if attempt + 1 < attempts and error.code in {429, 502, 503, 504}:
+                delay = _parse_retry_after(error.headers, float(2 ** attempt)) if error.code == 429 else float(min(4, attempt + 1))
+                try:
+                    error.close()
+                except Exception:
+                    pass
+                time.sleep(delay)
+                continue
+            raise
 
 
 def manifest_digest(manifest):
@@ -217,6 +257,40 @@ def load_cached_contributor_pass(handle):
     except (OSError, ValueError):
         return None
     return None
+
+
+def load_latest_cached_contributor_pass(handle=""):
+    env_pass = os.environ.get("GOLDBACH_AUTH_PASS", "").strip()
+    if env_pass:
+        return env_pass
+    if handle:
+        cached = load_cached_contributor_pass(handle)
+        if cached:
+            return cached
+    try:
+        store = user_auth_store_path()
+        if not store.is_file():
+            return ""
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, dict):
+            return ""
+        now = int(time.time())
+        best_pass = ""
+        best_updated = -1
+        for item in entries.values():
+            if not isinstance(item, dict):
+                continue
+            token = item.get("contributor_pass")
+            expires_at = item.get("expires_at")
+            updated_at = item.get("updated_at", 0)
+            if (isinstance(token, str) and token
+                    and isinstance(expires_at, int) and expires_at > now + 60
+                    and isinstance(updated_at, int) and updated_at >= best_updated):
+                best_pass = token
+                best_updated = updated_at
+        return best_pass
+    except (OSError, ValueError):
+        return ""
 
 
 def save_cached_contributor_pass(handle, contributor_pass, github_uid, expires_at):
