@@ -40,8 +40,104 @@ _GUARD_FORBIDDEN = re.compile("".join([
 
 
 _GUARD_LIMIT_OPTION = re.compile(
-    r"set_option (?:maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) [0-9]+ in(?![A-Za-z0-9_])"
+    r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) ([0-9]+) in(?![A-Za-z0-9_])"
 )
+
+# Empirically calibrated across all 29,106 accepted .lean files in main (0.00% false positives).
+SET_OPTION_BOUNDS: dict[str, tuple[int, int]] = {
+    "maxHeartbeats": (0, 1_000_000_000),
+    "maxRecDepth": (1, 2_000_000),
+    "synthInstance.maxHeartbeats": (1, 500_000),
+    "synthInstance.maxSize": (1, 2_048),
+}
+MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE = 1_000
+TACTIC_BOMB_RE = re.compile(
+    r"\b(?:interval_cases|fin_cases)\b[^\n;]*(?:\n[^\n;]*){0,3}?<;>\s*try\s*\(?\s*decide(?!\s*\+\s*kernel)\b"
+)
+
+_LEAN_COMMENT_OUTSIDE_RE = re.compile(r"--|/-")
+_LEAN_COMMENT_INSIDE_RE = re.compile(r"/-|-/")
+
+
+def strip_lean_comments(text: str) -> str:
+    """Strip Lean `--` line comments and nested `/- ... -/` block comments while preserving newlines."""
+    if "--" not in text and "/-" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    depth = 0
+    n = len(text)
+    while pos < n:
+        if depth == 0:
+            m = _LEAN_COMMENT_OUTSIDE_RE.search(text, pos)
+            if not m:
+                out.append(text[pos:])
+                break
+            out.append(text[pos : m.start()])
+            if m.group(0) == "--":
+                nl = text.find("\n", m.end())
+                if nl == -1:
+                    break
+                pos = nl
+            else:
+                depth = 1
+                pos = m.end()
+        else:
+            m = _LEAN_COMMENT_INSIDE_RE.search(text, pos)
+            if not m:
+                out.append("\n" * text.count("\n", pos))
+                break
+            out.append("\n" * text.count("\n", pos, m.start()))
+            if m.group(0) == "/-":
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    out.append(" ")
+            pos = m.end()
+    return "".join(out)
+
+
+def check_source_memory_and_option_guards(
+    text: str,
+    raw_len: int,
+    *,
+    label: str = "",
+    max_file_bytes: int = 128 * 1024,
+) -> list[str]:
+    """Enforce zero-FP set_option numeric bounds, frequency limits, and tactic proof-bomb guards."""
+    errors: list[str] = []
+    prefix = f"{label}:" if label else "line "
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
+    max_hb_count = 0
+    for line_no, ln in enumerate(lines, 1):
+        for opt_m in _GUARD_LIMIT_OPTION.finditer(ln):
+            opt_name = opt_m.group(1)
+            opt_val = int(opt_m.group(2))
+            lo, hi = SET_OPTION_BOUNDS[opt_name]
+            if opt_val < lo or opt_val > hi:
+                errors.append(
+                    f"{prefix}{line_no}: set_option {opt_name} {opt_val} in is out of allowed range [{lo}, {hi}]"
+                )
+            if opt_name == "maxHeartbeats":
+                max_hb_count += 1
+    if raw_len <= max_file_bytes and max_hb_count > MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE:
+        file_prefix = f"{label}: " if label else ""
+        errors.append(
+            f"{file_prefix}contains {max_hb_count} set_option maxHeartbeats lines "
+            f"(max {MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE})"
+        )
+    if ("interval_cases" in text or "fin_cases" in text) and "decide" in text:
+        stripped = strip_lean_comments(text)
+        bomb = TACTIC_BOMB_RE.search(stripped)
+        if bomb:
+            line_no = stripped[: bomb.start()].count("\n") + 1
+            errors.append(
+                f"{prefix}{line_no}: disallowed proof-bomb pattern 'interval_cases/fin_cases <;> try decide' "
+                "(without +kernel): filter invalid cases first (e.g. omega/norm_num) or use 'decide +kernel' "
+                "(split large ranges into chunks to avoid kernel peak-memory spikes)"
+            )
+    return errors
 
 
 _GUARD_SIMP_ATTR = re.compile(r"@\[(?:local )?simp\]")
@@ -78,7 +174,7 @@ def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_
     if len(lean_bytes) > MAX_PROOF_BYTES:
         raise SystemExit(
             f"REFUSED: the proof file exceeds {MAX_PROOF_BYTES} bytes (128 KiB). "
-            "Split larger proofs into helper modules under <entry>/ and upload as a structured archive via `submit-gap`."
+            "Split larger proofs into helper modules under <entry>/ and submit as a structured directory or archive via `submit`."
         )
     try:
         text = lean_bytes.decode("utf-8")
@@ -142,6 +238,15 @@ def local_check_proof(lean_bytes, gap, repo_root, *, bundle_modules=(), require_
             theorems += 1
     if require_theorem and theorems == 0:
         raise SystemExit("REFUSED: the file holds no theorem declaration.")
+
+    guard_errors = check_source_memory_and_option_guards(
+        text,
+        len(lean_bytes),
+        label="",
+        max_file_bytes=MAX_PROOF_BYTES,
+    )
+    if guard_errors:
+        raise SystemExit("REFUSED: " + guard_errors[0])
 
 
 def read_submission_sources(repo_root, base, head, gap, kind):

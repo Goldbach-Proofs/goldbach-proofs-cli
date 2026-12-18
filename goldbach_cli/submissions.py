@@ -247,6 +247,14 @@ def submit_private(
     expires_at=None,
     compile_profile="auto",
     replace=False,
+    dry_run=False,
+    leck=False,
+    leck_project=None,
+    leck_jobs=1,
+    leck_threads=1,
+    leck_no_build=False,
+    leck_version=None,
+    leck_bin=None,
 ):
     problem = state.get("problem", "goldbach")
     status_args = ["status"]
@@ -255,9 +263,10 @@ def submit_private(
     status_command = cli_command(*status_args)
     if current_branch() != state["branch"]:
         raise SystemExit(f"Switch to the task branch {state['branch']} before submitting.")
-    handle = authenticated_login()
-    if handle.casefold() != state["handle"].casefold():
-        raise SystemExit("Use the same GitHub account that claimed this assignment.")
+    if not dry_run:
+        handle = authenticated_login()
+        if handle.casefold() != state["handle"].casefold():
+            raise SystemExit("Use the same GitHub account that claimed this assignment.")
     if command("git", "status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
@@ -272,6 +281,64 @@ def submit_private(
         source_sha256 = hashlib.sha256(canonical).hexdigest()
     else:
         source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
+
+    leck_res = None
+    if leck:
+        from .leck_preflight import find_lean_project, run_leck_preflight
+
+        lean_dir = Path(leck_project) if leck_project else find_lean_project(repo_root)
+        if lean_dir is None:
+            raise SystemExit(
+                "--leck requires a Lean Lake project (lakefile.toml / lakefile.lean). "
+                "Run from inside the proof repo or pass --project <path/to/lean>."
+            )
+        module = state["gap"]["module"]
+        extra_mods = [p.removeprefix("lean/").removesuffix(".lean").replace("/", ".") for p in sources]
+        leck_res = run_leck_preflight(
+            lean_dir=lean_dir,
+            module=module,
+            theorem=module,
+            expected_statement=state["gap"].get("statement"),
+            kind=state.get("kind", "prove"),
+            jobs=int(leck_jobs or 1),
+            threads=int(leck_threads or 1),
+            fresh=True,
+            no_build=bool(leck_no_build),
+            leck_version=leck_version,
+            leck_bin=leck_bin,
+            extra_modules=extra_mods,
+            expected_source_files=sources,
+        )
+        if not leck_res.get("ok"):
+            print(json.dumps({
+                "dry_run": bool(dry_run),
+                "preflight": "FAIL",
+                "gap": state["gap"]["id"],
+                "kind": state.get("kind", "prove"),
+                "module": module,
+                "entry_file": state["gap"]["file"],
+                "file_count": len(sources),
+                "source_sha256": source_sha256,
+                "leck": leck_res,
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(1)
+
+    if dry_run:
+        out = {
+            "dry_run": True,
+            "preflight": "PASS",
+            "gap": state["gap"]["id"],
+            "kind": state.get("kind", "prove"),
+            "module": state["gap"].get("module"),
+            "entry_file": state["gap"]["file"],
+            "file_count": len(sources),
+            "uncompressed_bytes": sum(len(data) for data in sources.values()),
+            "source_sha256": source_sha256,
+        }
+        if leck_res is not None:
+            out["leck"] = leck_res
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return
 
     existing_req = state.get("requested")
     profile_changed = state.get("compile_profile", "auto") != (compile_profile or "auto")

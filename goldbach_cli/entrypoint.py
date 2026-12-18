@@ -161,11 +161,17 @@ def main():
     models_cmd.add_argument("--problem", default="goldbach", help="problem desk slug, default goldbach")
     models_cmd.add_argument("--json", action="store_true", help="print machine-readable JSON")
     models_cmd.add_argument("--offline", action="store_true", help="read bundled local catalog without network")
-    submission = modes.add_parser("submit", help="submit the committed proof confidentially (or pass a legacy PR number)")
-    submission.add_argument("pr", nargs="?", type=int, help="optional legacy PR number; omit for confidential direct submission")
-    submission.add_argument("--model", required=True, help="primary model identifier/version (see the models subcommand); use unknown if unavailable")
-    submission.add_argument("--harness", required=True,
-                            choices=HARNESS_NAMES)
+    submission = modes.add_parser(
+        "submit",
+        help="submit a committed Git branch, .lean file, proof directory, or .tar.gz/.zip archive confidentially (always enforces static preflight)",
+    )
+    submission.add_argument(
+        "target",
+        nargs="?",
+        help="optional proof path (.lean file, directory, or .tar.gz/.tgz/.zip archive), or legacy PR number; omit to submit the current Git branch",
+    )
+    submission.add_argument("--model", default=None, help="primary model identifier/version (see the models subcommand); required for Git branch submit")
+    submission.add_argument("--harness", default=None, choices=HARNESS_NAMES, help="agent harness name; required for Git branch submit")
     submission.add_argument("--harness-version", default="unknown", help="tool version, when known")
     add_telemetry_arguments(submission)
     submission.add_argument(
@@ -180,6 +186,19 @@ def main():
         help="force-resubmit and supersede/cancel your own in-flight submission on the same task (e.g. to switch --compile-profile)",
     )
     submission.add_argument("--force-model", action="store_true", help="bypass local --model format lint checks")
+    submission.add_argument("--entry-file", help="explicit entry file path inside archive/directory or for a standalone .lean file")
+    submission.add_argument("--handle", help="GitHub login for archive/path submit (defaults to `gh api user`)")
+    submission.add_argument("--v3-token", default="", help="use v3 POST /api/v1/submissions with this gb_... token for archive/path submit")
+    submission.add_argument("--dry-run", action="store_true", help="run mandatory local static preflight (and optional --leck) without submitting")
+    submission.add_argument("--status", action="store_true", help="poll status of a saved path/archive direct submission")
+    submission.add_argument("--cancel", action="store_true", help="cancel your own in-flight verification for a saved path/archive submission")
+    submission.add_argument("--leck", action="store_true", help="run local Leck Lean 4 kernel replay & axiom check (auto-downloads prebuilt leck binary)")
+    submission.add_argument("--project", type=Path, help="Lean Lake project directory (containing lakefile.toml) for --leck")
+    submission.add_argument("--leck-jobs", type=int, default=1, help="parallel module replay lanes for --leck (default: 1)")
+    submission.add_argument("--leck-threads", type=int, default=1, help="kernel threads per module for --leck (default: 1)")
+    submission.add_argument("--leck-no-build", action="store_true", help="require up-to-date .olean files without running lake build")
+    submission.add_argument("--leck-version", default=None, help=f"Leck release version to auto-download (default: {DEFAULT_LECK_VERSION})")
+    submission.add_argument("--leck-bin", default=None, help="path to an existing local leck executable")
     submission.add_argument("--gist", help=argparse.SUPPRESS)
     submission.add_argument("--challenge", help=argparse.SUPPRESS)
     submission.add_argument("--expires", type=int, help=argparse.SUPPRESS)
@@ -207,8 +226,11 @@ def main():
     flag_hard.add_argument("--harness", default="", help="optional harness name")
     flag_hard.add_argument("--problem", help="problem desk slug (auto-inferred from gap ID when omitted)")
     flag_hard.add_argument("--v3-token", default="", help="optional Control-Plane bearer token instead of GitHub contributor pass")
-    submit_gap = modes.add_parser("submit-gap", help="submit a .tar.gz/.zip proof archive or directory directly")
-    submit_gap.add_argument("archive", type=Path, help="Path to .tar.gz / .tgz / .zip proof bundle or directory")
+    submit_gap = modes.add_parser(
+        "submit-gap",
+        help="legacy alias for `submit <archive|dir|.lean>` (prefer `submit`)",
+    )
+    submit_gap.add_argument("archive", type=Path, help="Path to .lean file, directory, or .tar.gz / .tgz / .zip proof bundle")
     submit_gap.add_argument("--problem", default="goldbach", help="Desk slug (default: goldbach)")
     submit_gap.add_argument("--gap", help="Lemma/task ID (auto-inferred for Conjectures.Cuts.Task<24hex>; required for --kind refute)")
     submit_gap.add_argument("--kind", choices=("prove", "refute"), default="prove", help="Submission kind: prove (default) or refute")
@@ -282,6 +304,23 @@ def main():
         if rc:
             raise SystemExit(rc)
         return
+    if args.action == "submit":
+        target = getattr(args, "target", None)
+        is_legacy_pr = target is not None and bool(re.fullmatch(r"-?[0-9]+", target)) and not Path(target).exists()
+        if target is not None and not is_legacy_pr:
+            if args.kind == "cut":
+                parser.error("--kind cut is not supported for path/archive submissions")
+            args.archive = Path(target)
+            args.problem = args.problem or "goldbach"
+            args.model = args.model or "unknown"
+            args.harness = args.harness or "unknown"
+            rc = submit_gap_archive(args)
+            if rc:
+                raise SystemExit(rc)
+            return
+        args.pr = int(target) if is_legacy_pr else None
+        if args.status or args.cancel or args.v3_token or args.entry_file:
+            parser.error("--status, --cancel, --v3-token, and --entry-file require a proof path/archive argument (or use the `status` / `cancel` subcommands)")
     direct = args.action in ("submit", "status", "cancel") and args.gap is not None
     if direct or args.action in ("prepare", "report", "renew-report", "heartbeat"):
         ident = getattr(args, "gap", None)
@@ -526,6 +565,28 @@ def main():
     else:
         if args.pr is not None and args.pr < 1:
             parser.error("PR number must be positive")
+        if args.dry_run:
+            if args.pr is not None:
+                parser.error("--dry-run cannot be used with a legacy PR number")
+            submit_private(
+                path, state, agent=None,
+                gist=args.gist,
+                challenge_token=args.challenge,
+                expires_at=args.expires,
+                compile_profile=args.compile_profile,
+                replace=args.replace,
+                dry_run=True,
+                leck=args.leck,
+                leck_project=args.project,
+                leck_jobs=args.leck_jobs,
+                leck_threads=args.leck_threads,
+                leck_no_build=args.leck_no_build,
+                leck_version=args.leck_version,
+                leck_bin=args.leck_bin,
+            )
+            return
+        if not args.model or not args.harness:
+            parser.error("--model and --harness are required for Git branch submission (omit only with --dry-run)")
         agent = {"model": args.model, "harness": args.harness, "harness_version": args.harness_version}
         for key, value in agent.items():
             try:
@@ -546,6 +607,13 @@ def main():
                 expires_at=args.expires,
                 compile_profile=args.compile_profile,
                 replace=args.replace,
+                leck=args.leck,
+                leck_project=args.project,
+                leck_jobs=args.leck_jobs,
+                leck_threads=args.leck_threads,
+                leck_no_build=args.leck_no_build,
+                leck_version=args.leck_version,
+                leck_bin=args.leck_bin,
             )
         else:
             submit(path, state, args.pr, agent)

@@ -801,6 +801,24 @@ def leck_command(args: Any) -> int:
                 "Pass --project <path/to/lean>."
             )
 
+        if expected_files is None:
+            from .lean_guard import check_source_memory_and_option_guards
+
+            src_path = _module_to_lean_path(lean_dir, module)
+            if src_path.is_file():
+                raw_src = src_path.read_bytes()
+                try:
+                    text_src = raw_src.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise SystemExit(f"REFUSED: {src_path} is not valid UTF-8 text.") from None
+                guard_errors = check_source_memory_and_option_guards(
+                    text_src,
+                    len(raw_src),
+                    label=src_path.name,
+                )
+                if guard_errors:
+                    raise SystemExit("Preflight check failed:\n  - " + "\n  - ".join(guard_errors))
+
         expected_statement: str | None = None
         if args.expect:
             expected_statement = Path(args.expect).expanduser().read_text(encoding="utf-8").strip()
