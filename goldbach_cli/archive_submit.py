@@ -195,7 +195,9 @@ def validate_bundle(
             continue
         if "\x00" in text:
             errors.append(f"{rel}: contains NUL byte")
-        if CONTROL_RE.search(text.replace("\r\n", "").replace("\n", "")):
+        if "\r" in text:
+            errors.append(f"{rel}: use LF line endings only (found CRLF or bare CR)")
+        elif CONTROL_RE.search(text.replace("\n", "")):
             errors.append(f"{rel}: contains control char")
         if INVISIBLE_RE.search(text):
             errors.append(f"{rel}: contains invisible/bidi char")

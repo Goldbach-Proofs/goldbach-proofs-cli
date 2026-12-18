@@ -149,7 +149,7 @@ def template_text(gap, kind):
 def write_template(gap, kind):
     file = Path(gap["file"])
     file.parent.mkdir(parents=True, exist_ok=True)
-    with file.open("x", encoding="utf-8") as stream:
+    with file.open("x", encoding="utf-8", newline="\n") as stream:
         stream.write(template_text(gap, kind))
 
 
