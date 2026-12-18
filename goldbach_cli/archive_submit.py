@@ -27,8 +27,9 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
-from .config import SITE, authenticated_login, infer_problem_for_gap, submission_telemetry
-from .http_auth import DeskRefusal, NoRedirect, desk, ensure_contributor_pass
+from .config import SITE, authenticated_login, infer_problem_for_gap, save, submission_telemetry
+from .direct_submission import register_direct
+from .http_auth import NoRedirect, desk, ensure_contributor_pass
 from .lean_guard import (
     MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE,
     SET_OPTION_BOUNDS,
@@ -359,7 +360,8 @@ def submit_gap_archive(args: Any) -> int:
         auth_pass = ensure_contributor_pass(problem, handle)
         info = desk("cancel", {"gap": gap_id, "reason": "abandoned"}, token=st["token"], problem=problem, auth_pass=auth_pass)
         st["cancelled"] = True
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+        st.pop("pending_direct", None)
+        save(state_file, st)
         print(json.dumps(info, indent=2, ensure_ascii=False))
         return 0
 
@@ -495,50 +497,26 @@ def submit_gap_archive(args: Any) -> int:
     if gap["module"] != module or gap["file"] != entry:
         raise SystemExit(f"Desk task mismatch: expected {module}/{entry}, got {gap['module']}/{gap['file']}")
 
-    replace_flag = bool(getattr(args, "replace", False))
-    replaced_submission_id: str | None = None
+    metadata = {
+        "gap": gap_id,
+        "kind": kind,
+        "module": module,
+        "handle": handle,
+        "source_sha256": source_sha256,
+        "compile_profile": compile_profile,
+    }
     if state_file.is_file():
         st = json.loads(state_file.read_text(encoding="utf-8"))
         need_fresh_token = (
-            replace_flag
+            bool(getattr(args, "replace", False))
             or bool(st.get("cancelled"))
-            or (
-                bool(st.get("uploaded"))
-                and (
-                    st.get("source_sha256") != source_sha256
-                    or st.get("compile_profile", "auto") != compile_profile
-                )
-            )
+            or st.get("compile_profile", "auto") != compile_profile
+            or (bool(st.get("uploaded")) and st.get("source_sha256") != source_sha256)
         )
-        if need_fresh_token:
-            replaced_submission_id = st.get("submission_id")
-            token = secrets.token_urlsafe(32)
-            st = {
-                "token": token,
-                "gap": gap_id,
-                "kind": kind,
-                "module": module,
-                "handle": handle,
-                "source_sha256": source_sha256,
-                "compile_profile": compile_profile,
-                "uploaded": False,
-            }
-            state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        else:
-            token = st["token"]
     else:
-        token = secrets.token_urlsafe(32)
-        st = {
-            "token": token,
-            "gap": gap_id,
-            "kind": kind,
-            "module": module,
-            "handle": handle,
-            "source_sha256": source_sha256,
-            "compile_profile": compile_profile,
-            "uploaded": False,
-        }
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+        st = {**metadata, "token": secrets.token_urlsafe(32), "uploaded": False}
+        save(state_file, st)
+        need_fresh_token = False
 
     body: dict[str, Any] = {
         "gap": gap_id,
@@ -559,51 +537,18 @@ def submit_gap_archive(args: Any) -> int:
     if compile_profile != "auto":
         body["compile_profile"] = compile_profile
 
-    try:
-        receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
-    except DeskRefusal as refusal:
-        if refusal.reason not in ("submission_key_conflict", "lease_completed", "lease_released", "lease_expired"):
-            raise
-        # Rotate to a fresh token automatically (handles legacy state files or prior completed/in-flight submissions)
-        replaced_submission_id = st.get("submission_id")
-        token = secrets.token_urlsafe(32)
-        st = {
-            "token": token,
-            "gap": gap_id,
-            "kind": kind,
-            "module": module,
-            "handle": handle,
-            "source_sha256": source_sha256,
-            "compile_profile": compile_profile,
-            "uploaded": False,
-        }
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
+    token, receipt = register_direct(
+        state_file, st, body, problem=problem, handle=handle, replace=need_fresh_token,
+        register=lambda key: desk("submit-direct", body, token=key, problem=problem, auth_pass=auth_pass),
+    )
+    replaced_submission_id = st.get("submission_id") if token != st["token"] else None
+    st = {
+        **metadata, "token": token, "submission_id": receipt["submission_id"],
+        "uploaded": bool(receipt.get("already_received")),
+    }
+    save(state_file, st)
 
-    if receipt.get("already_received") and (replace_flag or st.get("compile_profile", "auto") != compile_profile):
-        replaced_submission_id = receipt.get("submission_id") or st.get("submission_id")
-        token = secrets.token_urlsafe(32)
-        st = {
-            "token": token,
-            "gap": gap_id,
-            "kind": kind,
-            "module": module,
-            "handle": handle,
-            "source_sha256": source_sha256,
-            "compile_profile": compile_profile,
-            "uploaded": False,
-        }
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
-
-    st["submission_id"] = receipt.get("submission_id")
-    st["source_sha256"] = source_sha256
-    st["compile_profile"] = compile_profile
-    state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-
-    if receipt.get("already_received"):
-        st["uploaded"] = True
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+    if st["uploaded"]:
         print(json.dumps({"already_received": True, **receipt}, indent=2, ensure_ascii=False))
         return 0
 
@@ -624,7 +569,7 @@ def submit_gap_archive(args: Any) -> int:
         raise SystemExit(f"Upload failed ({err.code}): {err.read(8192).decode('utf-8', 'replace')}") from None
 
     st["uploaded"] = True
-    state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+    save(state_file, st)
 
     kind_flag = f" --kind {kind}" if kind != "prove" else ""
     out_payload: dict[str, Any] = {
