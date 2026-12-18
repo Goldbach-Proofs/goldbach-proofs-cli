@@ -170,7 +170,7 @@ def main():
         nargs="?",
         help="optional proof path (.lean file, directory, or .tar.gz/.tgz/.zip archive), or legacy PR number; omit to submit the current Git branch",
     )
-    submission.add_argument("--model", default=None, help="primary model identifier/version (see `goldbach_cli.py models`); required for Git branch submit")
+    submission.add_argument("--model", default=None, help="primary model identifier/version (see the models subcommand); required for Git branch submit")
     submission.add_argument("--harness", default=None, choices=HARNESS_NAMES, help="agent harness name; required for Git branch submit")
     submission.add_argument("--harness-version", default="unknown", help="tool version, when known")
     add_telemetry_arguments(submission)

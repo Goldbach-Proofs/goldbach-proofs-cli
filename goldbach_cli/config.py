@@ -1,11 +1,11 @@
 """CLI 全局常量、路径解析、Git/gh 子进程封装与基础规范化。
 
 【设计意图】
-作为 `tools/cli/` 包的最底层零依赖模块（仅依赖 Python 标准库），为所有上层 CLI 模块提供统一常量、仓库根目录探测与本地租约读写能力，杜绝循环导入。
+作为 `goldbach_cli` 包的最底层零依赖模块（仅依赖 Python 标准库），为所有上层 CLI 模块提供统一常量、仓库根目录探测与本地租约读写能力，杜绝循环导入。
 
 【核心实现】
 - 定义 `HARNESS_NAMES`、`REPO`、`SITE`、`GAP_ID`、`LEASE_TOKEN`、`RELEASE_REASONS` 等协议常量。
-- `cli_repo_root()` 自动兼容「包内直接运行 (`tools/cli/`)」与「打包后单文件运行 (`tools/goldbach.py`)」两种路径层级。
+- `cli_repo_root()` 兼容当前独立仓库和旧版 `tools/cli/` 目录层级。
 - 提供 `command()`、`save()`、`load_lease()`、`current_branch()`、`authenticated_login()`、`infer_problem_for_gap()` 等共用基础函数。
 """
 
@@ -13,9 +13,32 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+
+def cli_command(*arguments: str) -> str:
+    """Render a follow-up command for POSIX shells or PowerShell."""
+    launcher = Path(sys.argv[0]) if sys.argv else None
+    if launcher and launcher.name.lower() in {"goldbach-cli", "goldbach-cli.exe"}:
+        args = ["goldbach-cli"]
+    else:
+        # A source checkout may be separate from the workspace holding the proof.
+        args = [sys.executable or "python"]
+        if launcher and launcher.name == "goldbach_cli.py":
+            args.append(str(launcher.absolute()))
+        else:
+            args.extend(["-m", "goldbach_cli"])
+    args.extend(arguments)
+    if os.name == "nt":
+        def quote(arg):
+            return arg if re.fullmatch(r"[a-zA-Z0-9_.-]+", arg) else "'" + arg.replace("'", "''") + "'"
+
+        return ("" if args[0] == "goldbach-cli" else "& ") + " ".join(map(quote, args))
+    return shlex.join(args)
 
 
 def cli_repo_root():
@@ -164,7 +187,7 @@ def load_lease(path):
         f"The local lease file {path} cannot be used ({why}).\n"
         "It records the token of an unsubmitted claim, so keep it if you can repair it.\n"
         "Otherwise delete the file and return the orphaned lease with:\n"
-        "  python tools/goldbach.py release --recover"
+        f"  {cli_command()} release --recover"
     )
 
 

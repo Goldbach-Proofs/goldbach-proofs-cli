@@ -19,6 +19,7 @@ from .config import (
     LEASE_TOKEN,
     RELEASE_REASONS,
     authenticated_login,
+    cli_command,
     command,
     infer_problem_for_gap,
     pending_claim_path,
@@ -127,7 +128,7 @@ def recover_lease(
             if not re.fullmatch(r"[a-f0-9]{32}", gist_id):
                 raise ValueError("unexpected gist id")
         except (subprocess.CalledProcessError, KeyError, ValueError):
-            manual = f"python tools/goldbach.py release --recover {reason}"
+            manual = f"{cli_command()} release --recover {reason}"
             if problem != "goldbach":
                 manual += f" --problem {problem}"
             if gap:
