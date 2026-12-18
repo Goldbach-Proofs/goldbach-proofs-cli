@@ -76,6 +76,61 @@ class DeskBanErrorTests(unittest.TestCase):
         self.assertIn("already proved in PR #10627", str(ctx.exception))
 
 
+class DeskTaskClosedTests(unittest.TestCase):
+    def refusal(self, action, details, *, status=409, reason="task_closed"):
+        payload = {"error": reason, **details}
+        with patch("urllib.request.build_opener") as opener:
+            request = opener.return_value.open
+            request.side_effect = _http_error(status, payload)
+            with self.assertRaises(http_auth.DeskRefusal) as ctx:
+                http_auth.desk(action, {"gap": "L-test"})
+            request.assert_called_once()
+        self.assertEqual(ctx.exception.status, status)
+        self.assertEqual(ctx.exception.reason, reason)
+        self.assertEqual(ctx.exception.details, payload)
+        return str(ctx.exception)
+
+    def test_known_closure_codes_explain_the_refusal(self):
+        for action, details, hint in [
+            ("prepare-task", {"task_closed_detail": "missing_opening"}, "no opening record"),
+            ("claim", {"task_closed_detail": "statement_drift"}, "does not match"),
+            ("display-renew", {"gap_status": "cut_inactive", "lease_released": True}, "no longer active"),
+            ("display-renew", {"gap_status": "proved"}, "already proved"),
+            ("display-register", {"gap_status": "statement_changed"}, "statement changed"),
+            ("prepare-task", {"task_closed_detail": "closed"}, "lifecycle is closed"),
+            ("prepare-task", {"task_closed_detail": "no_binding"}, "no active lifecycle binding"),
+            ("display-renew", {"gap_status": "claims_closed"}, "claims are closed"),
+            ("display-renew", {"gap_status": "refuted"}, "has been refuted"),
+            ("display-renew", {"gap_status": "reward_window_closed"}, "reward window has closed"),
+            ("claim", {"task_closed_detail": "no_binding", "gap_status": "proved"}, "no active lifecycle binding"),
+            ("claim", {"task_closed_detail": "unrecognized", "gap_status": "proved"}, "already proved"),
+        ]:
+            with self.subTest(action=action, details=details):
+                self.assertIn(hint, self.refusal(action, details))
+
+    def test_explicit_diagnostics_take_priority(self):
+        for details, expected in [
+            ({"reason": "already resolved"}, "already resolved"),
+            ({"message": "check the updated task"}, "check the updated task"),
+            ({"reasons": {"L-test": "custom reason"}}, "L-test: custom reason"),
+        ]:
+            with self.subTest(details=details):
+                text = self.refusal("prepare-task", {"gap_status": "proved", **details})
+                self.assertEqual(text, f"Desk prepare-task failed (409): task_closed ({expected})")
+
+    def test_no_guess_for_legacy_unknown_or_unrelated_responses(self):
+        for details in [
+            {}, {"task_closed_detail": "private detail"}, {"gap_status": ["proved"]},
+            {"task_closed_detail": {"reason": "no_binding"}}, {"gap_status": "open"},
+        ]:
+            with self.subTest(details=details):
+                self.assertEqual(self.refusal("prepare-task", details), "Desk prepare-task failed (409): task_closed")
+        self.assertEqual(self.refusal("claim", {"gap_status": "proved"}, status=403),
+                         "Desk claim failed (403): task_closed")
+        self.assertEqual(self.refusal("claim", {"gap_status": "proved"}, reason="no_available_gap"),
+                         "Desk claim failed (409): no_available_gap")
+
+
 class ShowStatusDiagnosticsTests(unittest.TestCase):
     def test_show_status_prints_cancel_diagnostic_and_release_reason(self) -> None:
         info = {
