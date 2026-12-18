@@ -26,6 +26,7 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .config import COMPILE_PROFILES, add_telemetry_arguments, submission_telemetry
+from .lean_guard import check_source_memory_and_option_guards
 
 DEFAULT_URL = "https://www.goldbach.tech"
 
@@ -404,6 +405,14 @@ def local_preflight(
             hit = forb_re.search(cleaned)
             if hit:
                 errors.append(f"{relpath}: forbidden token {hit.group(0)!r}")
+        errors.extend(
+            check_source_memory_and_option_guards(
+                text,
+                len(raw),
+                label=relpath,
+                max_file_bytes=max_file,
+            )
+        )
         if relpath == entry_file and not THEOREM_DECL_RE.search(text):
             errors.append(f"{relpath}: missing theorem declaration")
 

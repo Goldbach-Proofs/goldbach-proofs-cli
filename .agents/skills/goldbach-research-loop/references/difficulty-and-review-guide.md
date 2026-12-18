@@ -12,7 +12,7 @@
 
 先定轨道：合格 Track B 固定为**研究级**（不合格开放断言直接退回）；Track A 按以下顺序判定，`conditional` 仅评估显式蕴含式自身的证明工作量：
 
-1. 需要 Mathlib 缺失的解析/代数大工具（圆法、Weil 界、Hecke L 函数、类域论、Selberg 筛、显式特征和常数）→ **研究级**。
+1. 需要 Mathlib **及全站已验证模块库**（`https://www.goldbach.tech/verified-imports.json`、`lean/ResearchSupport/`、`lean/Conjectures/`，各猜想成果可跨台直接 `import`）均尚未覆盖的解析/代数大工具 → **研究级**（若 GRH/ERH、Bombieri–Vinogradov、Selberg–Delange、ABC/Vojta/Beal/Merel、MRT、Linnik/圆法等重型工具已在库中可导入，应直接复用并按实际剩余证明量定级，勿误判为“缺工具”）。
 2. 本身就是文献主定理或渐近式（含未显式常数）→ **研究级**。
 3. 需要非平凡策略或引理链（局部障碍完整刻画、先自证辅助引理、反例不可表示性）→ **困难**。
 4. 需要 2–4 步策略组合或将文献断言改写为 Mathlib 形式（Finset 乘积分解、分类讨论、范数判据改写）→ **中等**。

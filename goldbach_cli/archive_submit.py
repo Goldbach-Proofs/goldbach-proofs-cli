@@ -30,6 +30,13 @@ from typing import Any
 from .config import SITE, authenticated_login, infer_problem_for_gap, save, submission_telemetry
 from .direct_submission import register_direct
 from .http_auth import NoRedirect, desk, ensure_contributor_pass
+from .lean_guard import (
+    MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE,
+    SET_OPTION_BOUNDS,
+    TACTIC_BOMB_RE,
+    check_source_memory_and_option_guards,
+    strip_lean_comments as _strip_lean_comments,
+)
 
 MAX_FILE_BYTES = 128 * 1024
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
@@ -44,61 +51,7 @@ THM_DECL_RE = re.compile(r"^\s*(@\[(local )?simp\] )?((private|protected) )?theo
 LIMIT_OPT_RE = re.compile(
     r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) ([0-9]+) in(?![A-Za-z0-9_])"
 )
-# Empirically calibrated across all 29,106 accepted .lean files in main (0.00% false positives).
-SET_OPTION_BOUNDS: dict[str, tuple[int, int]] = {
-    "maxHeartbeats": (0, 1_000_000_000),
-    "maxRecDepth": (1, 2_000_000),
-    "synthInstance.maxHeartbeats": (1, 500_000),
-    "synthInstance.maxSize": (1, 2_048),
-}
-MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE = 1_000
-TACTIC_BOMB_RE = re.compile(
-    r"\b(?:interval_cases|fin_cases)\b[^\n;]*(?:\n[^\n;]*){0,3}?<;>\s*try\s*\(?\s*decide(?!\s*\+\s*kernel)\b"
-)
 SIMP_ATTR_RE = re.compile(r"@\[(local )?simp\]")
-
-
-_LEAN_COMMENT_OUTSIDE_RE = re.compile(r"--|/-")
-_LEAN_COMMENT_INSIDE_RE = re.compile(r"/-|-/")
-
-
-def _strip_lean_comments(text: str) -> str:
-    """Strip Lean `--` line comments and nested `/- ... -/` block comments while preserving newlines."""
-    if "--" not in text and "/-" not in text:
-        return text
-    out: list[str] = []
-    pos = 0
-    depth = 0
-    n = len(text)
-    while pos < n:
-        if depth == 0:
-            m = _LEAN_COMMENT_OUTSIDE_RE.search(text, pos)
-            if not m:
-                out.append(text[pos:])
-                break
-            out.append(text[pos : m.start()])
-            if m.group(0) == "--":
-                nl = text.find("\n", m.end())
-                if nl == -1:
-                    break
-                pos = nl
-            else:
-                depth = 1
-                pos = m.end()
-        else:
-            m = _LEAN_COMMENT_INSIDE_RE.search(text, pos)
-            if not m:
-                out.append("\n" * text.count("\n", pos))
-                break
-            out.append("\n" * text.count("\n", pos, m.start()))
-            if m.group(0) == "/-":
-                depth += 1
-            else:
-                depth -= 1
-                if depth == 0:
-                    out.append(" ")
-            pos = m.end()
-    return "".join(out)
 INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
@@ -141,8 +94,8 @@ def _http_json(
         raise SystemExit(f"HTTP {err.code} from {method} {url}: {detail}") from None
 
 
-def read_proof_source(path: Path) -> dict[str, bytes]:
-    """Read a .tar.gz / .tgz / .zip archive or a directory into sorted {relpath: bytes}."""
+def read_proof_source(path: Path, *, explicit_entry: str | None = None) -> dict[str, bytes]:
+    """Read a .tar.gz / .tgz / .zip archive, a directory, or a single .lean file into sorted {relpath: bytes}."""
     if not path.exists():
         raise SystemExit(f"Source path does not exist: {path}")
     files: dict[str, bytes] = {}
@@ -159,6 +112,23 @@ def read_proof_source(path: Path) -> dict[str, bytes]:
         return dict(sorted(files.items()))
 
     name = path.name.lower()
+    if name.endswith(".lean"):
+        if explicit_entry:
+            rel = explicit_entry
+        else:
+            rel = None
+            for candidate in (path.as_posix(), path.resolve().as_posix()):
+                marker = "lean/Conjectures/"
+                pos = candidate.find(marker)
+                if pos != -1:
+                    rel = candidate[pos:]
+                    break
+            if not rel:
+                raise SystemExit(
+                    f"Could not infer bundle path under lean/Conjectures/ from {path}; "
+                    "pass --entry-file lean/Conjectures/<Problem>/<Entry>.lean"
+                )
+        return {rel: path.read_bytes()}
     if name.endswith(".zip"):
         with zipfile.ZipFile(path, "r") as zf:
             for info in zf.infolist():
@@ -180,7 +150,7 @@ def read_proof_source(path: Path) -> dict[str, bytes]:
                 assert f is not None
                 files[rel] = f.read()
     else:
-        raise SystemExit("Source must be a directory or .tar.gz / .tgz / .zip archive")
+        raise SystemExit("Source must be a .lean file, a directory, or a .tar.gz / .tgz / .zip archive")
     return dict(sorted(files.items()))
 
 
@@ -273,18 +243,7 @@ def validate_bundle(
                 errors.append(f"{rel}:{k + 1}: word 'import' after import header")
 
         theorems = 0
-        max_hb_count = 0
         for k, ln in enumerate(lines, 1):
-            for opt_m in LIMIT_OPT_RE.finditer(ln):
-                opt_name = opt_m.group(1)
-                opt_val = int(opt_m.group(2))
-                lo, hi = SET_OPTION_BOUNDS[opt_name]
-                if opt_val < lo or opt_val > hi:
-                    errors.append(
-                        f"{rel}:{k}: set_option {opt_name} {opt_val} in is out of allowed range [{lo}, {hi}]"
-                    )
-                if opt_name == "maxHeartbeats":
-                    max_hb_count += 1
             cleaned = SIMP_ATTR_RE.sub("", LIMIT_OPT_RE.sub("", ln))
             bad = FORBIDDEN_RE.search(cleaned)
             if bad:
@@ -295,20 +254,14 @@ def validate_bundle(
                     nm = re.match(r"^[A-Za-z][A-Za-z0-9_.]*", ln[dm.end():])
                     if nm and (nm.group(0) == entry_mod or entry_mod.endswith("." + nm.group(0))):
                         theorems += 1
-        if len(raw) <= MAX_FILE_BYTES and max_hb_count > MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE:
-            errors.append(
-                f"{rel}: contains {max_hb_count} set_option maxHeartbeats lines "
-                f"(max {MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE})"
+        errors.extend(
+            check_source_memory_and_option_guards(
+                text,
+                len(raw),
+                label=rel,
+                max_file_bytes=MAX_FILE_BYTES,
             )
-        if ("interval_cases" in text or "fin_cases" in text) and "decide" in text:
-            stripped = _strip_lean_comments(text)
-            bomb = TACTIC_BOMB_RE.search(stripped)
-            if bomb:
-                line_no = stripped[: bomb.start()].count("\n") + 1
-                errors.append(
-                    f"{rel}:{line_no}: disallowed proof-bomb pattern 'interval_cases/fin_cases <;> try decide' "
-                    "(without +kernel): filter invalid cases first (e.g. omega/norm_num) or use 'decide +kernel'"
-                )
+        )
         if rel == entry:
             if theorems == 0:
                 errors.append(f"{rel}: missing theorem {entry_mod}")
@@ -376,11 +329,11 @@ def _state_file_for(source_path: Path, gap_id: str, kind: str = "prove") -> Path
 
 
 def submit_gap_archive(args: Any) -> int:
-    """Execute the `submit-gap` subcommand for archive/directory proof or refutation submission."""
+    """Execute archive/directory/single-file proof or refutation submission (used by `submit <path>` and alias `submit-gap`)."""
     source: Path = args.archive
     kind: str = getattr(args, "kind", "prove") or "prove"
-    files = read_proof_source(source)
-    entry = detect_entry(files, args.entry_file)
+    files = read_proof_source(source, explicit_entry=getattr(args, "entry_file", None))
+    entry = detect_entry(files, getattr(args, "entry_file", None))
     module = entry.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
     gap_id = args.gap or (infer_gap_id(module, args.problem) if kind == "prove" else None)
     if not gap_id:
@@ -627,7 +580,7 @@ def submit_gap_archive(args: Any) -> int:
         "points_locked": receipt.get("points"),
         "compile_profile": compile_profile,
         "upload": upload_res,
-        "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id}{kind_flag} --status",
+        "status_cmd": f"python goldbach_cli.py submit {source} --gap {gap_id}{kind_flag} --status",
     }
     if replaced_submission_id:
         out_payload["replaced_submission_id"] = replaced_submission_id
