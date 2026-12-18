@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,6 +15,25 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from goldbach_cli import entrypoint, submissions, v3_control
+
+
+class SiteConfigTests(unittest.TestCase):
+    def test_cli_uses_main_site_without_an_override(self) -> None:
+        env = os.environ.copy()
+        env.pop("GOLDBACH_SITE", None)
+        site = subprocess.check_output(
+            [sys.executable, "-c", "from goldbach_cli.config import SITE; print(SITE)"],
+            cwd=Path(__file__).resolve().parents[1], env=env, text=True,
+        )
+        self.assertEqual(site.strip(), "https://www.goldbach.tech")
+
+    def test_cli_preserves_custom_site_and_removes_trailing_slash(self) -> None:
+        env = dict(os.environ, GOLDBACH_SITE="https://staging.goldbach.tech/custom/")
+        site = subprocess.check_output(
+            [sys.executable, "-c", "from goldbach_cli.config import SITE; print(SITE)"],
+            cwd=Path(__file__).resolve().parents[1], env=env, text=True,
+        )
+        self.assertEqual(site.strip(), "https://staging.goldbach.tech/custom")
 
 
 class V3ControlTests(unittest.TestCase):
