@@ -18,6 +18,28 @@ read-only: read from it, do not write into it.
 `scripts/lean_elab.py --probe` prints the toolchain version and every
 `LEAN_PATH` entry, marking the ones that are missing.
 
+## Windows cache permissions and slow first imports
+
+If `lake exe cache get` reports `permission denied` under your home directory's
+`.cache`, open a new PowerShell session in **your own writable Lean project**
+(the directory with `lean-toolchain` and a Lake file). Point Mathlib's download
+cache at a project-local directory for this session:
+
+```powershell
+$env:MATHLIB_CACHE_DIR = Join-Path $PWD '.lake\mathlib-cache'
+lake exe cache get
+```
+
+[Mathlib checks `MATHLIB_CACHE_DIR` first](https://github.com/leanprover-community/mathlib4/blob/fc4f59e577feb1a4956671bc04ac18aaaf8cd842/Cache/IO.lean#L60-L75).
+If it is unset and `XDG_CACHE_HOME` is set, Mathlib uses the `mathlib`
+subdirectory there. The example leaves other tools' caches alone. Closing the
+session clears the override. The downloaded files remain on disk.
+
+Even after the download succeeds, the first `import Mathlib` can take minutes
+while Lean reads compiled modules from disk. Check disk activity in Task
+Manager and compare a second run of `lake env lean` on the same file. A warm
+run can be much faster.
+
 ## LEAN_PATH
 
 `LEAN_PATH` is built by hand from the project layout:

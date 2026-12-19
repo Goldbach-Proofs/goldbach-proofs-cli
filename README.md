@@ -15,6 +15,10 @@ For the standard task fields, omit `--compact`. For full Lean statement text,
 use `--full-statement`. If an older checkout prints `upgrade_required`, run
 `git pull` in that checkout and retry with `--compact`.
 
+If a large listing times out, try `python goldbach_cli.py tasks --compact --limit 3`
+to request a smaller sample. For local Lean checks on Windows, see
+[Mathlib cache permissions and slow first imports](.agents/skills/goldbach-research-loop/references/lean-local-setup.md#windows-cache-permissions-and-slow-first-imports).
+
 Keep the theorem name from `prepare`, including names ending in `Alternative`.
 The CLI blocks `native_decide`, `decide +native` and `bv_decide`.
 New templates add missing spaces around `%` without changing the frozen task.
