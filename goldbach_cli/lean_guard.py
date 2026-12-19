@@ -171,7 +171,10 @@ _GUARD_INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]"
 
 _GUARD_IMPORT_LINE = re.compile(r"^\s*(?:public\s+)?import\s+([A-Za-z0-9_.]+)\s*$")
 _GUARD_IMPORT_WORD = re.compile(r"^\s*(?:public\s+)?import\b")
-BASE_IMPORTS = ("Mathlib", "Main", "Statements", "Lib.", "New.", "ResearchSupport.Defs")
+# ResearchSupport.Numerics.* are base-tree trusted numerical inputs (core axioms registered in
+# lean/CheckLemma.lean on main in goldbach-proofs PR #8253), imported without per-task gap.imports
+# like ResearchSupport.Defs. Trailing dot keeps lookalikes such as ResearchSupport.NumericsX out.
+BASE_IMPORTS = ("Mathlib", "Main", "Statements", "Lib.", "New.", "ResearchSupport.Defs", "ResearchSupport.Numerics.")
 
 
 def parse_import_header(text: str):
