@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -28,14 +29,20 @@ def _make_fake_release_zip(version: str, target: str) -> tuple[bytes, str]:
     return raw, hashlib.sha256(raw).hexdigest()
 
 
-def _make_fake_release_targz(version: str, target: str) -> tuple[bytes, str]:
+def _make_fake_release_targz(version: str, target: str, *, include_kernel: bool = False) -> tuple[bytes, str]:
     buf = io.BytesIO()
     prefix = f"leck-v{version}-{target}/bin/"
+    entries: list[tuple[str, bytes, int]] = [
+        ("leck", b"fake-leck-unix", 0o755),
+        ("leck-worker", b"fake-worker-unix", 0o755),
+    ]
+    if include_kernel:
+        entries.append(("leck-kernel", b"fake-kernel-unix", 0o644))
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for name, data in (("leck", b"fake-leck-unix"), ("leck-worker", b"fake-worker-unix")):
+        for name, data, mode in entries:
             info = tarfile.TarInfo(name=prefix + name)
             info.size = len(data)
-            info.mode = 0o755
+            info.mode = mode
             tf.addfile(info, io.BytesIO(data))
     raw = buf.getvalue()
     return raw, hashlib.sha256(raw).hexdigest()
@@ -56,10 +63,12 @@ class LeckPreflightTests(unittest.TestCase):
 
     def test_ensure_leck_binary_downloads_verifies_sha_and_caches(self) -> None:
         target, ext = leck_preflight.detect_host_target()
-        ver = "0.3.7"
+        ver = "0.5.3"
         archive_name = f"leck-v{ver}-{target}.{ext}"
         raw, digest = (
-            _make_fake_release_zip(ver, target) if ext == "zip" else _make_fake_release_targz(ver, target)
+            _make_fake_release_zip(ver, target)
+            if ext == "zip"
+            else _make_fake_release_targz(ver, target, include_kernel=True)
         )
         sha_bytes = f"{digest}  {archive_name}\n".encode("utf-8")
 
@@ -86,6 +95,10 @@ class LeckPreflightTests(unittest.TestCase):
                 self.assertEqual(rver, ver)
                 self.assertTrue(lb.is_file())
                 self.assertTrue(wb.is_file())
+                if os.name != "nt":
+                    kb = lb.parent / "leck-kernel"
+                    self.assertTrue(kb.is_file())
+                    self.assertTrue(bool(kb.stat().st_mode & stat.S_IXUSR))
                 self.assertEqual(len(download_calls), 2)
 
                 # Second call hits local cache with zero network requests
@@ -96,7 +109,7 @@ class LeckPreflightTests(unittest.TestCase):
 
     def test_ensure_leck_binary_rejects_sha_mismatch(self) -> None:
         target, ext = leck_preflight.detect_host_target()
-        ver = "0.3.7"
+        ver = "0.5.3"
         archive_name = f"leck-v{ver}-{target}.{ext}"
         raw, _ = _make_fake_release_zip(ver, target) if ext == "zip" else _make_fake_release_targz(ver, target)
         wrong_sha = f"{'0' * 64}  {archive_name}\n".encode("utf-8")
@@ -191,7 +204,7 @@ class LeckPreflightTests(unittest.TestCase):
                 stderr="",
             )
             with (
-                patch.object(leck_preflight, "ensure_leck_binary", return_value=(fake_leck, fake_worker, "0.3.7")),
+                patch.object(leck_preflight, "ensure_leck_binary", return_value=(fake_leck, fake_worker, "0.5.3")),
                 patch("subprocess.run", return_value=fake_proc),
             ):
                 res = leck_preflight.run_leck_preflight(

@@ -40,7 +40,7 @@ from typing import Any
 from .config import SITE, infer_problem_for_gap
 from .http_auth import NoRedirect, desk
 
-DEFAULT_LECK_VERSION = "0.3.7"
+DEFAULT_LECK_VERSION = "0.5.3"
 LECK_GITHUB_REPO = "Goldbach-Proofs/leck"
 ALLOWED_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 
@@ -298,6 +298,9 @@ def ensure_leck_binary(
             raise SystemExit(f"Downloaded archive {archive_name} did not contain bin/leck and bin/leck-worker.")
         _ensure_executable(bins[0])
         _ensure_executable(bins[1])
+        kernel_bin = bins[0].parent / f"leck-kernel{_exe_suffix()}"
+        if kernel_bin.is_file():
+            _ensure_executable(kernel_bin)
 
         if install_dir.exists():
             shutil.rmtree(install_dir, ignore_errors=True)
@@ -800,6 +803,25 @@ def leck_command(args: Any) -> int:
                 "Could not auto-detect a Lean Lake project (lakefile.toml / lakefile.lean). "
                 "Pass --project <path/to/lean>."
             )
+
+        if expected_files is None:
+            from .lean_guard import FORBIDDEN_DECIDE_RE, check_source_guards
+
+            src_path = _module_to_lean_path(lean_dir, module)
+            if src_path.is_file():
+                raw_src = src_path.read_bytes()
+                try:
+                    text_src = raw_src.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise SystemExit(f"REFUSED: {src_path} is not valid UTF-8 text.") from None
+                guard_errors = check_source_guards(
+                    text_src,
+                    len(raw_src),
+                    label=src_path.name,
+                    forbidden_re=FORBIDDEN_DECIDE_RE,
+                )
+                if guard_errors:
+                    raise SystemExit("Preflight check failed:\n  - " + "\n  - ".join(guard_errors))
 
         expected_statement: str | None = None
         if args.expect:

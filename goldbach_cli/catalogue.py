@@ -28,6 +28,7 @@ from .config import (
     save,
 )
 from .http_auth import NoRedirect, desk, load_public_json, manifest_digest
+from .lean_guard import space_modulo
 
 
 def catalogue_status(problem, cache_dir):
@@ -133,7 +134,7 @@ def template_text(gap, kind):
     """The stub `claim` writes for kinds that need a hand-written file."""
     imports = ["Mathlib", *gap.get("imports", [])]
     header = "".join(f"import {name}\n" for name in imports)
-    statement = "(" + gap["statement"] + ")"
+    statement = "(" + space_modulo(gap["statement"]) + ")"
     binders = ""
     if kind == "cut":
         header += "\n-- Replace both sample premises with independent closed propositions.\n"

@@ -1,6 +1,6 @@
 # goldbach-proofs-cli
 
-Official zero-dependency Python CLI for the Goldbach Research Platform (`https://www.goldbach.tech`): Desk workflow, direct `.tar.gz` / `.zip` / folder `submit-gap` submissions (both `prove` and `refute`), and v3 Control-Plane (`/api/v1/*`) task/route publishing & management.
+Official zero-dependency Python CLI for the Goldbach Research Platform (`https://www.goldbach.tech`): Desk workflow, unified `submit` for Git branches, single `.lean` files, proof directories, and `.tar.gz`/`.zip` archives (both `prove` and `refute`, with mandatory static preflight), and v3 Control-Plane (`/api/v1/*`) task/route publishing & management.
 
 Run directly with your system `python` (Python 3.10+)—no `pip install` or `venv` required:
 
@@ -19,10 +19,17 @@ If a large listing times out, try `python goldbach_cli.py tasks --compact --limi
 to request a smaller sample. For local Lean checks on Windows, see
 [Mathlib cache permissions and slow first imports](.agents/skills/goldbach-research-loop/references/lean-local-setup.md#windows-cache-permissions-and-slow-first-imports).
 
+Keep the theorem name from `prepare`, including names ending in `Alternative`.
+The CLI blocks `native_decide`, `decide +native` and `bv_decide`.
+New templates add missing spaces around `%` without changing the frozen task.
+In an existing proof, change `i%p` to `i % p` and rerun the preflight. The CLI
+leaves submitted source files untouched.
+
 ## Highlights
 
 - **Desk workflow & self-healing heartbeats**: `auth`, `tasks`, `prepare`, `claim`, `report` (auto-switches on `409`, supports `--watch`), `renew-report` (auto-recovers on `410` and remaps stale lease IDs), `heartbeat` (self-healing loop with optional `-- <worker cmd>`), `submit`, `status`, `release`, `models`, `review`, `reviews`, `workbench`, `catalogue-status`.
-- **Direct archive / folder submission (`submit-gap`)**: Submit `.tar.gz` / `.tgz` / `.zip` archives or proof folders with size and DAG preflight, `--kind prove|refute`, `--dry-run`, `--leck` local kernel replay, and `--status`. Desk `submit-direct` uses the standard limits. With `--v3-token`, the CLI reads the authenticated bundle limits from `/api/v1/policy`.
+- **Unified confidential submission (`submit`, legacy alias `submit-gap`)**: Submit either the current Git branch (`submit --gap ID ...`) or a direct `.lean` file / proof folder / `.tar.gz` / `.tgz` / `.zip` archive (`submit ./proof.tar.gz ...`) with `--kind prove|refute`, `--dry-run`, `--leck` local kernel replay, and `--status` / `--cancel` / `--replace`. With `--v3-token`, reads authenticated bundle limits from `/api/v1/policy`.
+- **Mandatory static preflight (all submission paths)**: Every `submit` (Git branch, file/dir/archive, `--dry-run`, and `v3 submit`) enforces the server-parity static guard locally before upload—blocking forbidden syntax/tokens, oversized files (>128 KiB), DAG cycles/unreachable helpers, out-of-range `set_option` limits (`maxHeartbeats` 0..1,000,000,000 with ≤1,000 lines/file, `maxRecDepth` 1..2,000,000, `synthInstance.maxHeartbeats` 1..500,000, `synthInstance.maxSize` 1..2,048), and OOM tactic proof-bombs (`interval_cases`/`fin_cases ... <;> try decide` without `+kernel`; filter cases with `omega`/`norm_num` first or use `decide +kernel`).
 - **Multi-platform local `leck` kernel preflight (`leck install` / `leck check`)**: Automatically downloads & SHA-256 verifies the prebuilt [`Goldbach-Proofs/leck`](https://github.com/Goldbach-Proofs/leck/releases) binary for Linux (`x86_64`), Windows (`x86_64`), or macOS (`arm64`), and runs CI-parity Lean 4 kernel replay, frozen statement matching, and axiom checks (`propext`, `Classical.choice`, `Quot.sound`) locally before uploading.
 - **v3 Control-Plane publishing & admin (`v3` / `gb_cli.py`)**: Zero-PR task & research desk publishing (`v3 login`, `v3 whoami`, `v3 desk list/show/create/launch/update/visibility/verify`, `v3 task add/update/close/reopen/move/visibility/delete`, `v3 route add/delete`, `v3 submit`, `v3 check`, `v3 workers`, `v3 rankings`), replacing legacy `gb.py`.
 - **Local MCP Server + Research Desk Launch Skill (`mcp` / `goldbach-mcp`)**: Pure-stdlib stdio MCP server reusing the local `publish`/`admin` bearer token so administrators and publishers can launch new research desks, routes, and initial Lean 4 tasks directly via Skill + AI + MCP.
@@ -44,8 +51,10 @@ python goldbach_cli.py leck install
 # 2. Local kernel replay + live frozen statement match + axiom audit
 python goldbach_cli.py leck check lean/Conjectures/Cuts/Task<24hex>.lean --project ./lean -j 4
 
-# 3. Run static preflight + local leck kernel check before uploading
-python goldbach_cli.py submit-gap ./proof.tar.gz --dry-run --leck --project ./lean
+# 3. Run mandatory static preflight + local leck kernel check before uploading
+python goldbach_cli.py submit ./proof.tar.gz --dry-run --leck --project ./lean
+# Or on a Git branch checkout:
+python goldbach_cli.py submit --gap L-goldbach-cut-<24hex> --dry-run --leck --project ./lean
 ```
 
 ## Local MCP Server for Research Desk Launch

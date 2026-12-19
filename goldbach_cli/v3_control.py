@@ -26,6 +26,7 @@ from urllib.parse import urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .config import COMPILE_PROFILES, add_telemetry_arguments, submission_telemetry
+from .lean_guard import FORBIDDEN_DECIDE_RE, check_source_guards, space_modulo
 
 DEFAULT_URL = "https://www.goldbach.tech"
 
@@ -309,7 +310,9 @@ def local_preflight(
         policy_doc.get("always_allowed_import_prefixes")
         or ("Mathlib", "Main", "Statements", "Lib.", "New.", "ResearchSupport.Defs")
     )
-    forb_re = re.compile("|".join(policy_doc.get("forbidden_patterns") or [])) if policy_doc.get("forbidden_patterns") else None
+    # The server policy may only name native_decide. Include its Lean synonym.
+    forbidden = policy_doc.get("forbidden_patterns") or []
+    forb_re = re.compile("|".join([*forbidden, FORBIDDEN_DECIDE_RE.pattern]))
     attr_re = re.compile(policy_doc["allowed_attr_pattern"]) if policy_doc.get("allowed_attr_pattern") else ALLOWED_ATTR_RE
     opt_re = re.compile(policy_doc["allowed_set_option_pattern"]) if policy_doc.get("allowed_set_option_pattern") else ALLOWED_SET_OPTION_RE
     invis_re = re.compile(policy_doc["invisible_char_pattern"]) if policy_doc.get("invisible_char_pattern") else INVISIBLE_CHAR_RE
@@ -399,11 +402,19 @@ def local_preflight(
             else:
                 in_header = False
 
-        if forb_re:
-            cleaned = opt_re.sub("", attr_re.sub("", text))
-            hit = forb_re.search(cleaned)
-            if hit:
-                errors.append(f"{relpath}: forbidden token {hit.group(0)!r}")
+        cleaned = opt_re.sub("", attr_re.sub("", text))
+        hit = forb_re.search(cleaned)
+        if hit:
+            errors.append(f"{relpath}: forbidden token {hit.group(0)!r}")
+        errors.extend(
+            check_source_guards(
+                text,
+                len(raw),
+                label=relpath,
+                max_file_bytes=max_file,
+                forbidden_re=None,
+            )
+        )
         if relpath == entry_file and not THEOREM_DECL_RE.search(text):
             errors.append(f"{relpath}: missing theorem declaration")
 
@@ -493,6 +504,7 @@ def cmd_show(args: argparse.Namespace) -> None:
 def cmd_prepare(args: argparse.Namespace) -> None:
     client = build_client(args)
     res = client.request("POST", "/api/v1/prepare", json_body={"task_id": args.task_id, "kind": args.kind})
+    res = {**res, "template": space_modulo(res["template"])}
     if args.out:
         out_path = Path(args.out)
         if out_path.is_dir():
