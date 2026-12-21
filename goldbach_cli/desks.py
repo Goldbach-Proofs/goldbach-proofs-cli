@@ -89,11 +89,29 @@ def _normalize_bilingual_input(spec: dict[str, Any], key: str, alias_key: str = 
     return str(zh or "").strip(), str(en or "").strip()
 
 
+def _derive_task_module(slug: str, task_id: str) -> str:
+    """Mirror server policy.proof_location() for local case-collision detection."""
+    prefix = f"L-{slug}-"
+    if not slug or not task_id.startswith(prefix):
+        return ""
+    rest = task_id[len(prefix):]
+    raw_parts = rest.split("-")
+    parts: list[str] = []
+    for idx, part in enumerate(raw_parts):
+        if idx > 0 and raw_parts[idx - 1].isdigit() and part.isdigit():
+            parts.append("part")
+        parts.append(part)
+    lemma_name = "".join(p[:1].upper() + p[1:] for p in parts if p)
+    desk_name = "".join(part.capitalize() for part in slug.split("-") if part)
+    return f"Conjectures.{desk_name}.{lemma_name}" if desk_name and lemma_name else ""
+
+
 def validate_task_batch(slug, raw_tasks, *, seen_route_ids=()):
     """Perform the same local checks for initial tasks and follow-up publishing."""
     errors = []
     tasks: list[dict[str, Any]] = []
     seen_task_ids: set[str] = set()
+    seen_modules: dict[str, str] = {}
     if raw_tasks is not None:
         if not isinstance(raw_tasks, list):
             errors.append("tasks: must be a list")
@@ -118,6 +136,17 @@ def validate_task_batch(slug, raw_tasks, *, seen_route_ids=()):
                     errors.append(f"tasks[{idx}].id {tid!r}: duplicate task id")
                 else:
                     seen_task_ids.add(tid)
+                    derived = _derive_task_module(slug, tid)
+                    if derived:
+                        folded = derived.casefold()
+                        prev_tid = seen_modules.get(folded)
+                        if prev_tid is not None:
+                            errors.append(
+                                f"tasks[{idx}].id {tid!r}: derived module {derived!r} collides "
+                                f"(case-insensitively) with {prev_tid!r}"
+                            )
+                        else:
+                            seen_modules[folded] = tid
                 stmt = titem.get("statement")
                 stmt = stmt.strip() if isinstance(stmt, str) else ""
                 if not stmt:

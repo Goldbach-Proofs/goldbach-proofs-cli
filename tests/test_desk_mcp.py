@@ -894,6 +894,289 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(who["auth_method"], "contributor_pass")
         self.assertTrue(who["agent_exchange"]["can_submit"])
 
+    def test_mcp_and_cli_task_ratings_tools_and_commands(self) -> None:
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.unix_socket = ""
+        fake_client.token = "gb_test_token"
+        fake_client.contributor_pass = ""
+
+        captured: list[tuple[str, str, dict]] = []
+
+        def fake_request(method, path, **kwargs):
+            captured.append((method, path, kwargs))
+            if method == "POST" and path == "/api/v1/tasks/L-goldbach-r1/rating":
+                return {
+                    "action": "created",
+                    "task_id": "L-goldbach-r1",
+                    "rating": {
+                        "stars": kwargs["json_body"]["stars"],
+                        "feedback": kwargs["json_body"]["feedback"],
+                        "rater_type": "ai",
+                    },
+                    "rating_summary": {"rating_count": 1, "avg_stars": 5.0, "label_zh": "好评如潮"},
+                }
+            if method == "GET" and path == "/api/v1/tasks/L-goldbach-r1/rating":
+                return {
+                    "task_id": "L-goldbach-r1",
+                    "rating_summary": {"rating_count": 1, "avg_stars": 5.0, "label_zh": "好评如潮"},
+                    "my_ratings": [{"stars": 5, "model": "claude-opus-4-6"}],
+                }
+            if method == "GET" and path == "/api/v1/task-ratings/board":
+                return {
+                    "total": 3,
+                    "limit": 2,
+                    "offset": 0,
+                    "items": [
+                        {"task_id": "L-goldbach-r1", "rating_summary": {"avg_stars": 5.0}},
+                        {"task_id": "L-goldbach-r2", "rating_summary": {"avg_stars": 4.0}},
+                    ],
+                }
+            raise AssertionError(f"Unexpected call: {method} {path} {kwargs}")
+
+        fake_client.request.side_effect = fake_request
+        server = mcp_server.GoldbachMcpServer(fake_client)
+
+        # Tool discovery exposes all 3 rating tools with proper readOnlyHint annotations
+        list_resp = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        tools_by_name = {t["name"]: t for t in list_resp["result"]["tools"]}
+        self.assertTrue(
+            {"goldbach_rate_task", "goldbach_get_task_rating", "goldbach_list_task_ratings"} <= tools_by_name.keys()
+        )
+        self.assertFalse(tools_by_name["goldbach_rate_task"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools_by_name["goldbach_get_task_rating"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools_by_name["goldbach_list_task_ratings"]["annotations"]["readOnlyHint"])
+
+        # Local validation blocks invalid stars & >100-char feedback before network
+        is_err, bad_stars = server.call_tool("goldbach_rate_task", {"task_id": "L-goldbach-r1", "stars": 6})
+        self.assertTrue(is_err)
+        self.assertEqual(bad_stars["error"], "invalid_stars")
+
+        is_err, bad_fb = server.call_tool(
+            "goldbach_rate_task",
+            {"task_id": "L-goldbach-r1", "stars": 5, "feedback": "字" * 101},
+        )
+        self.assertTrue(is_err)
+        self.assertEqual(bad_fb["error"], "invalid_feedback")
+
+        # Valid MCP rating call
+        is_err, ok_rate = server.call_tool(
+            "goldbach_rate_task",
+            {
+                "task_id": "L-goldbach-r1",
+                "stars": 5,
+                "feedback": "  题意非常清晰\n适合 AI 研究  ",
+                "model": "claude-opus-4-6",
+                "harness": "antigravity",
+            },
+        )
+        self.assertFalse(is_err, ok_rate)
+        self.assertEqual(ok_rate["rating"]["feedback"], "题意非常清晰 适合 AI 研究")
+        self.assertEqual(captured[-1][2]["extra_headers"], {"X-Goldbach-Channel": "mcp"})
+        self.assertEqual(captured[-1][2]["json_body"]["source_channel"], "mcp")
+        self.assertEqual(captured[-1][2]["json_body"]["rater_type"], "ai")
+
+        # Get single task rating & list rating board with pagination hints
+        is_err, detail = server.call_tool("goldbach_get_task_rating", {"task_id": "L-goldbach-r1"})
+        self.assertFalse(is_err, detail)
+        self.assertEqual(detail["rating_summary"]["avg_stars"], 5.0)
+        self.assertEqual(captured[-1][2]["params"]["optional"], "1")
+
+        is_err, board = server.call_tool("goldbach_list_task_ratings", {"desk": "goldbach", "limit": 2, "offset": 0})
+        self.assertFalse(is_err, board)
+        self.assertTrue(board["has_more"])
+        self.assertEqual(board["next_offset"], 2)
+        self.assertIn("offset=2", board["pagination_hint"])
+
+        # Top-level CLI: `rate --dry-run` works completely offline
+        buf = io.StringIO()
+        with (
+            patch("goldbach_cli.v3_control.build_client", side_effect=AssertionError("dry-run must stay offline")),
+            patch(
+                "sys.argv",
+                [
+                    "goldbach-cli", "rate", "L-goldbach-r1",
+                    "--stars", "4", "--feedback", "好题", "--model", "gemini-2.5-pro", "--harness", "antigravity",
+                    "--dry-run",
+                ],
+            ),
+            redirect_stdout(buf),
+        ):
+            entrypoint.main()
+        dry_doc = json.loads(buf.getvalue())
+        self.assertTrue(dry_doc["dry_run"])
+        self.assertEqual(dry_doc["stars"], 4)
+        self.assertEqual(dry_doc["feedback"], "好题")
+
+        # Top-level CLI: `rate` live & `ratings` (board + single task)
+        with patch("goldbach_cli.v3_control.build_client", return_value=fake_client):
+            buf_live = io.StringIO()
+            with (
+                patch(
+                    "sys.argv",
+                    ["goldbach-cli", "rate", "L-goldbach-r1", "--stars", "5", "--feedback", "赞", "--model", "gpt-5"],
+                ),
+                redirect_stdout(buf_live),
+            ):
+                entrypoint.main()
+            self.assertEqual(json.loads(buf_live.getvalue())["action"], "created")
+            self.assertEqual(captured[-1][2]["extra_headers"], {"X-Goldbach-Channel": "cli"})
+
+            buf_board = io.StringIO()
+            with (
+                patch("sys.argv", ["goldbach-cli", "ratings", "--problem", "goldbach", "--limit", "2"]),
+                redirect_stdout(buf_board),
+            ):
+                entrypoint.main()
+            self.assertEqual(json.loads(buf_board.getvalue())["total"], 3)
+
+            buf_one = io.StringIO()
+            with (
+                patch("sys.argv", ["goldbach-cli", "ratings", "L-goldbach-r1"]),
+                redirect_stdout(buf_one),
+            ):
+                entrypoint.main()
+            self.assertEqual(json.loads(buf_one.getvalue())["task_id"], "L-goldbach-r1")
+
+    def test_windows_head_case_collision_filter_in_submissions(self) -> None:
+        from goldbach_cli import submissions
+
+        head_tree = (
+            "lean/Conjectures/Ember/DataPhiPart1.lean\n"
+            "lean/Conjectures/Ember/DataphiPart1.lean\n"
+            "lean/Conjectures/Goldbach/MyTask.lean\n"
+        )
+        # 1. Pre-existing HEAD case-collision worktree artifacts (including stripped line 0) -> cleanly ignored
+        with patch.object(
+            submissions,
+            "command",
+            side_effect=[
+                "M lean/Conjectures/Ember/DataPhiPart1.lean\n"
+                " M lean/Conjectures/Ember/DataphiPart1.lean",
+                head_tree,
+            ],
+        ):
+            real, ignored = submissions._real_dirty_status_lines(
+                protected_entry="lean/Conjectures/Goldbach/MyTask.lean"
+            )
+            self.assertEqual(real, [])
+            self.assertEqual(
+                ignored,
+                [
+                    "lean/Conjectures/Ember/DataPhiPart1.lean",
+                    "lean/Conjectures/Ember/DataphiPart1.lean",
+                ],
+            )
+
+        # 2. Real edit or staged/untracked change -> still reported as dirty
+        with patch.object(
+            submissions,
+            "command",
+            side_effect=[
+                "M lean/Conjectures/Ember/DataPhiPart1.lean\n"
+                " M lean/Conjectures/Goldbach/MyTask.lean\n"
+                "?? lean/Conjectures/Goldbach/Untracked.lean",
+                head_tree,
+            ],
+        ):
+            real, ignored = submissions._real_dirty_status_lines(
+                protected_entry="lean/Conjectures/Goldbach/MyTask.lean"
+            )
+            self.assertEqual(
+                real,
+                [
+                    " M lean/Conjectures/Goldbach/MyTask.lean",
+                    "?? lean/Conjectures/Goldbach/Untracked.lean",
+                ],
+            )
+            self.assertEqual(ignored, ["lean/Conjectures/Ember/DataPhiPart1.lean"])
+
+        # 3. Staged change on even a colliding path -> still reported as dirty
+        with patch.object(
+            submissions,
+            "command",
+            side_effect=[
+                "M  lean/Conjectures/Ember/DataPhiPart1.lean",
+            ],
+        ):
+            real, ignored = submissions._real_dirty_status_lines()
+            self.assertEqual(real, ["M  lean/Conjectures/Ember/DataPhiPart1.lean"])
+            self.assertEqual(ignored, [])
+
+        # 4. Colliding path matching the target proof file itself -> still reported as dirty
+        with patch.object(
+            submissions,
+            "command",
+            side_effect=[
+                "M lean/Conjectures/Ember/DataPhiPart1.lean",
+                head_tree,
+            ],
+        ):
+            real, ignored = submissions._real_dirty_status_lines(
+                protected_entry="lean/Conjectures/Ember/DataPhiPart1.lean"
+            )
+            self.assertEqual(real, ["M lean/Conjectures/Ember/DataPhiPart1.lean"])
+            self.assertEqual(ignored, [])
+
+    def test_mcp_instructions_url_escaping_invisible_chars_and_202_empty(self) -> None:
+        from goldbach_cli import archive_submit, ratings
+
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.unix_socket = ""
+        fake_client.request.return_value = {"restored": True}
+        server = mcp_server.GoldbachMcpServer(fake_client)
+
+        init_resp = server.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+        )
+        self.assertIn("instructions", init_resp["result"])
+        self.assertIn("goldbach_rate_task", init_resp["result"]["instructions"])
+
+        # Identity keys like "github:12345" must be URL-escaped in path segments
+        is_err, res = server.call_tool(
+            "goldbach_restore_hard_flag_permission",
+            {"target": "github:12345", "note": "ok"},
+        )
+        self.assertFalse(is_err, res)
+        fake_client.request.assert_called_once_with(
+            "POST",
+            "/api/v1/admin/hard-flag-permissions/github%3A12345/restore",
+            json_body={"note": "ok"},
+        )
+
+        # Invisible / zero-width characters rejected locally before network
+        with self.assertRaisesRegex(ValueError, "invisible"):
+            mcp_server.validate_exchange_summary_local("hello\u200bworld")
+        with self.assertRaisesRegex(ValueError, "invisible"):
+            ratings.validate_rating_feedback("good\ufefftask")
+
+        # Empty 202/204 responses parse cleanly as {} instead of invalid_response
+        self.assertEqual(v3_control._json_object(b"", 202, ""), {})
+        self.assertEqual(v3_control._json_object(b"", 204, ""), {})
+
+        # archive_submit.validate_bundle catches case-insensitive path collisions directly
+        entry = "lean/Conjectures/Goldbach/Foo.lean"
+        with self.assertRaisesRegex(SystemExit, "case-insensitive path collision"):
+            archive_submit.validate_bundle(
+                {
+                    entry: b"import Mathlib\ntheorem Conjectures.Goldbach.Foo : True := trivial\n",
+                    "lean/Conjectures/Goldbach/Foo/Helper.lean": b"import Mathlib\n",
+                    "lean/Conjectures/Goldbach/Foo/helper.lean": b"import Mathlib\n",
+                },
+                entry,
+            )
+
+        # desks.validate_task_batch catches case-insensitive derived module collisions locally
+        _, batch_errors = desks.validate_task_batch(
+            "collatz-lab",
+            [
+                {"id": "L-collatz-lab-data-phi", "statement": "True"},
+                {"id": "L-collatz-lab-dataphi", "statement": "1 = 1"},
+            ],
+        )
+        self.assertTrue(any("collides" in err for err in batch_errors), batch_errors)
+
 
 if __name__ == "__main__":
     unittest.main()

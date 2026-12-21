@@ -141,10 +141,18 @@ class UserJourneys(unittest.TestCase):
                                          "--limit", "1").stdout)
         self.assertEqual([t["id"] for t in listing["tasks"]], [ID])
         self.assertEqual([call[2]["offset"] for call in self.site.calls], ["0", "1"])
-        self.assertTrue(all(call[2]["ready_only"] == "1" and "summary" not in call[2] for call in self.site.calls))
+        self.assertTrue(
+            all(
+                call[2]["ready_only"] == "1"
+                and call[2].get("summary") == "1"
+                and call[2].get("exclude_challenges") == "1"
+                for call in self.site.calls
+            )
+        )
         proof = self.root / "我的 proof.lean"
         prepared = json.loads(self.invoke("prepare", ID, "--out", str(proof)).stdout)
         self.assertEqual(prepared["gap"]["id"], ID)
+        self.assertIn(ID, prepared["discussion"]["search_url"])
         self.assertEqual(proof.read_bytes(), prepared["template"].encode())
         source = proof.read_bytes().replace(b"sorry", b"rfl")
         proof.write_bytes(source)

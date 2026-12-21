@@ -300,6 +300,68 @@ class LeckPreflightTests(unittest.TestCase):
             self.assertEqual(payload["leck"]["verdict"], "ACCEPTED")
             self.assertEqual(mock_run.call_args.kwargs["jobs"], 4)
 
+    def test_safe_extract_archive_rejects_zip_symlinks_and_backslashes(self) -> None:
+        import stat
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "out"
+            dest.mkdir()
+
+            sym_zip = root / "sym.zip"
+            with zipfile.ZipFile(sym_zip, "w") as zf:
+                info = zipfile.ZipInfo("bin/leck")
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(info, "/etc/passwd")
+            with self.assertRaisesRegex(SystemExit, "symlink"):
+                leck_preflight._safe_extract_archive(sym_zip, dest, "zip")
+
+            bs_zip = root / "backslash.zip"
+            with zipfile.ZipFile(bs_zip, "w") as zf:
+                zf.writestr(r"bin\..\evil", b"x")
+            with self.assertRaisesRegex(SystemExit, "unsafe zip member"):
+                leck_preflight._safe_extract_archive(bs_zip, dest, "zip")
+
+    def test_ensure_leck_binary_surfaces_locked_install_dir_error(self) -> None:
+        import hashlib
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            ver = "0.5.3"
+            target = "x86_64-pc-windows-msvc"
+            install_dir = cache / f"v{ver}-{target}"
+            install_dir.mkdir(parents=True)
+
+            archive_bytes = io.BytesIO()
+            with zipfile.ZipFile(archive_bytes, "w") as zf:
+                zf.writestr("bin/leck.exe", b"bin")
+                zf.writestr("bin/leck-worker.exe", b"worker")
+            raw_zip = archive_bytes.getvalue()
+            sha = hashlib.sha256(raw_zip).hexdigest()
+
+            def fake_download_file(_url, dst, timeout=300):
+                dst.write_bytes(raw_zip)
+
+            real_rmtree = leck_preflight.shutil.rmtree
+
+            def selective_rmtree(path, *args, **kwargs):
+                if Path(path) == install_dir:
+                    raise PermissionError("locked")
+                return real_rmtree(path, *args, **kwargs)
+
+            with (
+                patch.object(leck_preflight, "detect_host_target", return_value=(target, "zip")),
+                patch.object(leck_preflight, "_exe_suffix", return_value=".exe"),
+                patch.object(leck_preflight, "_download_bytes", return_value=f"{sha}  leck-v{ver}-{target}.zip\n".encode()),
+                patch.object(leck_preflight, "_download_file", side_effect=fake_download_file),
+                patch.object(leck_preflight.shutil, "rmtree", side_effect=selective_rmtree),
+            ):
+                with self.assertRaisesRegex(SystemExit, "Could not replace existing leck directory"):
+                    leck_preflight.ensure_leck_binary(version=ver, force=True, cache_root=cache, quiet=True)
+
 
 if __name__ == "__main__":
     unittest.main()

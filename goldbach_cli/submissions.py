@@ -53,14 +53,93 @@ from .lean_guard import (
 from .catalogue import matching_task, write_template
 
 
+def _worktree_only_modified_path(line, index):
+    """Extract path from an unstaged worktree modification line, handling `command().strip()` on line 0."""
+    if len(line) >= 4 and line[:3] == " M ":
+        rel = line[3:]
+    elif index == 0 and len(line) >= 3 and line[:2] == "M " and line[2] != " ":
+        # `config.command()` strips the leading space on the first porcelain line:
+        # unstaged `" M path"` becomes `"M path"`, while staged `"M  path"` keeps two spaces.
+        rel = line[2:]
+    else:
+        return None
+    if rel.startswith('"') and rel.endswith('"'):
+        try:
+            rel = json.loads(rel)
+        except ValueError:
+            pass
+    return rel
+
+
+def _head_case_colliding_paths():
+    """Return paths tracked in HEAD that collide case-insensitively with another path in HEAD."""
+    try:
+        raw = command("git", "ls-tree", "-r", "--name-only", "HEAD")
+    except (FileNotFoundError, KeyError, subprocess.CalledProcessError):
+        return set()
+    by_folded: dict[str, list[str]] = {}
+    for line in raw.splitlines():
+        if not line:
+            continue
+        by_folded.setdefault(line.casefold(), []).append(line)
+    colliding = set()
+    for group in by_folded.values():
+        if len(group) > 1:
+            colliding.update(group)
+    return colliding
+
+
+def _real_dirty_status_lines(*, protected_entry=None):
+    """Filter benign worktree-only case-collision artifacts already present in HEAD.
+
+    On case-insensitive filesystems (Windows/macOS), cloning a repository whose HEAD
+    already contains two paths differing only in letter case leaves ` M <path>` in
+    `git status --porcelain`. Only ignore such unstaged worktree modifications when
+    they are pre-existing HEAD collisions and outside the current submission target.
+    """
+    dirty = command("git", "status", "--porcelain", "--untracked-files=all")
+    if not dirty:
+        return [], []
+    lines = dirty.splitlines()
+    candidates = [_worktree_only_modified_path(line, idx) for idx, line in enumerate(lines)]
+    # Fast path: only inspect HEAD tree if any line is an unstaged worktree modification.
+    if not any(candidates):
+        return lines, []
+    colliding = _head_case_colliding_paths()
+    if not colliding:
+        return lines, []
+    protected_prefix = (
+        protected_entry.removesuffix(".lean") + "/"
+        if isinstance(protected_entry, str) and protected_entry.endswith(".lean")
+        else None
+    )
+    real_dirty = []
+    ignored = []
+    for line, rel in zip(lines, candidates):
+        if rel is not None:
+            touches_target = bool(
+                protected_entry
+                and (rel == protected_entry or (protected_prefix and rel.startswith(protected_prefix)))
+            )
+            if rel in colliding and not touches_target:
+                ignored.append(rel)
+                continue
+        real_dirty.append(line)
+    return real_dirty, ignored
+
+
 def claim(path, requested, problem, kind="prove", candidates=None):
     if candidates and (requested or len(candidates) > 32):
         raise SystemExit("Use either one explicit gap or up to 32 candidates.")
     if path.exists():
         raise SystemExit("This checkout already has a task. Finish it or use a fresh checkout.")
-    dirty = command("git", "status", "--porcelain", "--untracked-files=all")
-    if dirty:
-        lines = dirty.splitlines()
+    lines, ignored_collisions = _real_dirty_status_lines()
+    if ignored_collisions:
+        print(
+            f"Note: ignored {len(ignored_collisions)} case-insensitive checkout artifact(s) already present in HEAD.",
+            file=sys.stderr,
+        )
+    if lines:
         shown = "\n".join("  " + line for line in lines[:10])
         rest = "" if len(lines) <= 10 else f"\n  … and {len(lines) - 10} more"
         raise SystemExit(
@@ -271,7 +350,13 @@ def submit_private(
         handle = authenticated_login()
         if handle.casefold() != state["handle"].casefold():
             raise SystemExit("Use the same GitHub account that claimed this assignment.")
-    if command("git", "status", "--porcelain", "--untracked-files=all"):
+    dirty_lines, ignored_collisions = _real_dirty_status_lines(protected_entry=state["gap"].get("file"))
+    if ignored_collisions:
+        print(
+            f"Note: ignored {len(ignored_collisions)} case-insensitive checkout artifact(s) already present in HEAD.",
+            file=sys.stderr,
+        )
+    if dirty_lines:
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
     repo_root = Path(command("git", "rev-parse", "--show-toplevel"))
@@ -587,7 +672,13 @@ def submit(path, state, number, agent=None):
         raise SystemExit(f"Switch to the task branch {state['branch']} before submitting.")
     if authenticated_login().casefold() != state["handle"].casefold():
         raise SystemExit("Use the same GitHub account that claimed this assignment.")
-    if command("git", "status", "--porcelain", "--untracked-files=all"):
+    dirty_lines, ignored_collisions = _real_dirty_status_lines(protected_entry=state["gap"].get("file"))
+    if ignored_collisions:
+        print(
+            f"Note: ignored {len(ignored_collisions)} case-insensitive checkout artifact(s) already present in HEAD.",
+            file=sys.stderr,
+        )
+    if dirty_lines:
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
     expected_diff = "A\0" + state["gap"]["file"] + "\0"

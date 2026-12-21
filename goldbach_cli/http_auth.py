@@ -19,6 +19,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
@@ -204,6 +205,12 @@ def desk(action, data, token=None, *, problem="goldbach", auth_pass=None):
             if attempt + 1 < attempts and error.code in retry_codes:
                 error.close()
                 delay = retry_after if retry_after is not None else min(4, attempt + 1)
+                if error.code == 429 or delay >= 2.0:
+                    print(
+                        f"Desk {action} returned HTTP {error.code}; waiting {delay:g}s before retry "
+                        f"({attempt + 1}/{attempts - 1})...",
+                        file=sys.stderr,
+                    )
                 time.sleep(delay)
                 continue
             body = _error_json(error) or {}
@@ -260,7 +267,7 @@ def post_control_plane_hard_flag(task_id, payload, *, auth_pass=None, bearer_tok
     elif auth_pass:
         headers["X-Goldbach-Auth"] = auth_pass
     req = urllib.request.Request(
-        f"{SITE}/api/v1/tasks/{task_id}/hard-flag",
+        f"{SITE}/api/v1/tasks/{urllib.parse.quote(str(task_id), safe='')}/hard-flag",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers=headers,
         method="POST",
@@ -298,6 +305,12 @@ def load_public_json(opener, url, *, attempts=3):
             if attempt + 1 < attempts and error.code in {429, 502, 503, 504}:
                 delay = _parse_retry_after(error.headers, float(2 ** attempt)) if error.code == 429 else float(min(4, attempt + 1))
                 error.close()
+                if error.code == 429 or delay >= 2.0:
+                    print(
+                        f"Server returned HTTP {error.code}; waiting {delay:g}s before retry "
+                        f"({attempt + 1}/{attempts - 1})...",
+                        file=sys.stderr,
+                    )
                 time.sleep(delay)
                 continue
             error.close()

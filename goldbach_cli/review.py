@@ -178,6 +178,8 @@ def review(target, body, model, harness, dry_run=False):
 
 
 def read_reviews(target, limit):
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer")
     raw_kind, _ = parse_review_target(target) if not isinstance(target, int) else ("pr", target)
     kind, ident, resolved_path = resolve_review_target(target)
 

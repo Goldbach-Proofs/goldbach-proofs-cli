@@ -50,6 +50,28 @@ def _member_path(name: str) -> str:
     return rel
 
 
+def case_collision_path(paths) -> tuple[str, str] | None:
+    """Return the first pair of distinct paths colliding case-insensitively (file or parent dir)."""
+    seen_files: dict[str, str] = {}
+    seen_dirs: dict[str, str] = {}
+    for raw in paths:
+        rel = str(raw).replace("\\", "/")
+        folded = rel.casefold()
+        existing = seen_files.get(folded)
+        if existing is not None and existing != rel:
+            return (existing, rel)
+        seen_files[folded] = rel
+        parts = rel.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            pfolded = parent.casefold()
+            existing_dir = seen_dirs.get(pfolded)
+            if existing_dir is not None and existing_dir != parent:
+                return (existing_dir, parent)
+            seen_dirs[pfolded] = parent
+    return None
+
+
 def _entry_path(path: Path) -> str:
     for candidate in (path.as_posix(), path.resolve().as_posix()):
         pos = candidate.rfind("lean/Conjectures/")
@@ -73,6 +95,8 @@ def read_proof_source(
     file_limit = policy_limit(policy, "max_file_bytes", MAX_FILE_BYTES)
     total_limit = policy_limit(policy, "max_bundle_bytes", MAX_BUNDLE_BYTES)
     files: dict[str, bytes] = {}
+    seen_folded: dict[str, str] = {}
+    seen_dirs: dict[str, str] = {}
     total = 0
 
     def add(name: str, size: int, opener: Callable[[], BinaryIO]) -> None:
@@ -80,6 +104,25 @@ def read_proof_source(
         rel = _member_path(name)
         if rel in files:
             raise SystemExit(f"Duplicate bundle path: {rel}. Keep just one source for each module.")
+        folded = rel.casefold()
+        existing_rel = seen_folded.get(folded)
+        if existing_rel is not None and existing_rel != rel:
+            raise SystemExit(
+                f"Case-insensitive bundle path collision between {existing_rel!r} and {rel!r}. "
+                "Use distinct filenames that do not differ only by letter case."
+            )
+        parts = rel.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            pfolded = parent.casefold()
+            existing_dir = seen_dirs.get(pfolded)
+            if existing_dir is not None and existing_dir != parent:
+                raise SystemExit(
+                    f"Case-insensitive bundle directory collision between {existing_dir!r} and {parent!r}. "
+                    "Use consistent directory casing."
+                )
+            seen_dirs[pfolded] = parent
+        seen_folded[folded] = rel
         if names_only:
             files[rel] = b""
             return

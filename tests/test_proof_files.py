@@ -99,3 +99,24 @@ class ProofReaderTests(unittest.TestCase):
         snapshot = src.read_bytes()
         src.write_bytes(b"changed after read")
         self.assertEqual(proof_files.read_proof_source(src, tar_bytes=snapshot), {ENTRY: MAIN, PART: HELPER})
+
+    def test_rejects_case_colliding_files_and_directories_locally(self):
+        part_upper = ENTRY[:-5] + "/DataPhiPart1.lean"
+        part_lower = ENTRY[:-5] + "/DataphiPart1.lean"
+        dir_upper = ENTRY[:-5] + "/SubDir/PartA.lean"
+        dir_lower = ENTRY[:-5] + "/Subdir/PartB.lean"
+        for ext in (".zip", ".tgz"):
+            for pair in ((part_upper, part_lower), (dir_upper, dir_lower)):
+                bad = self.archive(ext, [(ENTRY, MAIN), (pair[0], HELPER), (pair[1], HELPER)])
+                with self.subTest(ext=ext, pair=pair), self.assertRaisesRegex(SystemExit, "Case-insensitive"):
+                    proof_files.read_proof_source(bad)
+        for pair in ((part_upper, part_lower), (dir_upper, dir_lower)):
+            errs = v3_control.local_preflight(
+                {ENTRY: MAIN, pair[0]: HELPER, pair[1]: HELPER},
+                entry_file=ENTRY,
+                kind="prove",
+                task_imports=[],
+                policy_doc={},
+                verified_modules=set(),
+            )
+            self.assertTrue(any("case-insensitive" in e for e in errs), errs)

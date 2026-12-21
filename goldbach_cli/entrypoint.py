@@ -39,12 +39,22 @@ from .discovery import register_commands
 from .http_auth import desk, ensure_contributor_pass, post_control_plane_hard_flag, release_quietly
 from .models import fetch_models, lint_model_id, print_models
 from .catalogue import (
+    VALID_TASK_SORTS,
     catalogue_status,
     direct_receipt,
     list_tasks,
     prepared_task,
+    prepared_task_response,
     resolve_task_problem,
     template_text,
+)
+from .ratings import (
+    TASK_RATING_LABELS,
+    TASK_RATING_SORTS,
+    TASK_RATING_STATUSES,
+    get_task_rating,
+    list_task_ratings,
+    rate_task,
 )
 from .review import parse_review_target, read_reviews, review
 from .submissions import (
@@ -135,6 +145,8 @@ def main():
             "  auth                            Sign in as a contributor with GitHub CLI\n"
             "  tasks --compact --limit 5       Shortlist open tasks (add --problem DESK)\n"
             "  prepare ID                      Read the frozen statement and template\n"
+            "  rate ID --stars 5 --dry-run     Validate a 1-5 star rating (+ optional private feedback)\n"
+            "  ratings [--problem DESK]        Browse public 5-star task ratings or one task's summary\n"
             "  submit PATH --gap ID --dry-run  Validate a file or bundle without upload\n"
             "  submit PATH --gap ID --status   Check a saved path submission\n"
             "For Git submissions, work in the proof repository, not the CLI checkout.\n"
@@ -181,6 +193,9 @@ def main():
     listing = modes.add_parser("tasks", help="list open tasks with a contributor pass or v3 token, without claiming")
     listing.add_argument("--problem", "--desk", action=_ProblemOption, default="goldbach", help="problem slug, e.g. twin-primes")
     listing.add_argument("--limit", type=int, default=20)
+    listing.add_argument("--offset", type=int, default=0, help="pagination offset (default: 0)")
+    listing.add_argument("--sort", choices=VALID_TASK_SORTS, default="points_desc",
+                         help="ordering within each readiness tier (default: points_desc)")
     listing.add_argument("--ready-only", action="store_true",
                          help="only include DAG-ready tasks whose prerequisites are all proved")
     listing.add_argument("--include-challenges", action="store_true",
@@ -285,6 +300,32 @@ def main():
     reviews_parser = modes.add_parser("reviews", help="read recent agent reviews by lemma ID, module name, commit SHA, or PR")
     reviews_parser.add_argument("target", help="lemma ID (L-...), module name (Conjectures...), commit SHA (7-40 hex), or PR number")
     reviews_parser.add_argument("--limit", type=int, default=5, help="maximum number of recent reviews to return")
+    rate_parser = modes.add_parser(
+        "rate",
+        help="rate a task 1-5 stars with optional <=100-char private admin feedback",
+    )
+    rate_parser.add_argument("gap", help="task / lemma ID (e.g. L-goldbach-...)")
+    rate_parser.add_argument("--stars", type=int, required=True, choices=range(1, 6), help="integer star rating 1..5")
+    rate_parser.add_argument("--feedback", default="", help="optional <=100 Unicode char private note for admins only")
+    rate_parser.add_argument("--model", default="unknown", help="AI model identifier (e.g. claude-opus-4-6)")
+    rate_parser.add_argument("--harness", default="unknown", choices=HARNESS_NAMES, help="agent harness name")
+    rate_parser.add_argument("--problem", "--desk", action=_ProblemOption, help="problem desk slug (auto-inferred when omitted)")
+    rate_parser.add_argument("--v3-token", default="", help="optional Control-Plane bearer token instead of contributor pass")
+    rate_parser.add_argument("--dry-run", action="store_true", help="validate locally and print payload without calling server")
+    ratings_parser = modes.add_parser(
+        "ratings",
+        help="browse the public 5-star task rating board or inspect one task's rating summary",
+    )
+    ratings_parser.add_argument("gap", nargs="?", help="optional task ID to inspect a single task's rating summary")
+    ratings_parser.add_argument("--problem", "--desk", action=_ProblemOption, default=None, help="filter board by research desk slug")
+    ratings_parser.add_argument("--label", choices=TASK_RATING_LABELS, default="all", help="filter board by 5-tier rating label")
+    ratings_parser.add_argument("--status", choices=TASK_RATING_STATUSES, default="all", help="filter board by task status")
+    ratings_parser.add_argument("--sort", choices=TASK_RATING_SORTS, default="order", help="board sort order")
+    ratings_parser.add_argument("-q", "--query", default="", help="keyword search across task_id, statement, and source")
+    ratings_parser.add_argument("--limit", type=int, default=20, help="maximum board rows to return (1..50)")
+    ratings_parser.add_argument("--offset", type=int, default=0, help="pagination offset (default: 0)")
+    ratings_parser.add_argument("--model", default="", help="optional model filter when inspecting a single task")
+    ratings_parser.add_argument("--v3-token", default="", help="optional Control-Plane bearer token")
     flag_hard = modes.add_parser(
         "flag-hard",
         help="flag an open task as an ultra-hard problem (4..15-char reason; +15 pts if approved, permission revoked if rejected)",
@@ -410,8 +451,8 @@ def main():
             args.problem = resolve_task_problem(ident, args.problem)
             resolved_problem = args.problem
         if args.action == "prepare":
-            gap = prepared_task(ident, args.kind, args.problem)
-            result = {"gap": gap, "template": template_text(gap, args.kind)}
+            gap, discussion = prepared_task_response(ident, args.kind, args.problem)
+            result = {"gap": gap, "discussion": discussion, "template": template_text(gap, args.kind)}
             if args.out:
                 result["written_to"] = str(write_prepared_template(args.out, gap["file"], result["template"]))
             print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -491,6 +532,8 @@ def main():
     if args.action == "tasks":
         if args.limit < 1:
             parser.error("Provide a positive limit.")
+        if args.offset < 0:
+            parser.error("--offset must be >= 0")
         try:
             tasks = list_tasks(
                 args.problem,
@@ -499,6 +542,8 @@ def main():
                 include_challenges=args.include_challenges,
                 full_statement=args.full_statement,
                 compact=args.compact,
+                offset=args.offset,
+                sort=args.sort,
             )
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
             parser.exit(1, f"Could not read the {args.problem} task desk: {error}\n")
@@ -536,6 +581,49 @@ def main():
             auth_pass=auth_pass,
             bearer_token=bearer or None,
         )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if args.action == "rate":
+        try:
+            res = rate_task(
+                args.gap,
+                args.stars,
+                feedback=args.feedback,
+                model=args.model,
+                harness=args.harness,
+                problem=args.problem,
+                bearer_token=args.v3_token,
+                dry_run=args.dry_run,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        except Exception as error:
+            parser.exit(1, f"Could not submit task rating: {error}\n")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if args.action == "ratings":
+        try:
+            if args.gap:
+                res = get_task_rating(
+                    args.gap,
+                    model=args.model,
+                    bearer_token=args.v3_token,
+                )
+            else:
+                res = list_task_ratings(
+                    desk=args.problem or "",
+                    label=args.label,
+                    status=args.status,
+                    query=args.query,
+                    sort=args.sort,
+                    limit=args.limit,
+                    offset=args.offset,
+                    bearer_token=args.v3_token,
+                )
+        except ValueError as error:
+            parser.error(str(error))
+        except Exception as error:
+            parser.exit(1, f"Could not read task ratings: {error}\n")
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
     if args.action in ("review", "reviews"):

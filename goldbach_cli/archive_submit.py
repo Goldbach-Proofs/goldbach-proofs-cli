@@ -31,11 +31,12 @@ from .config import SITE, authenticated_login, cli_command, infer_problem_for_ga
 from .direct_submission import register_direct
 from .http_auth import NoRedirect, desk, ensure_contributor_pass
 from .lean_guard import (
-    BASE_IMPORTS, check_source_guards, import_allowed, parse_import_header, theorem_target_error,
-    upload_private_bytes,
+    BASE_IMPORTS, check_source_guards, import_allowed, parse_import_header,
+    theorem_target_error, upload_private_bytes,
 )
 from .proof_files import (
-    MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_FILE_BYTES, MAX_SUBDIR_DEPTH, policy_limit, read_proof_source,
+    MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_FILE_BYTES, MAX_SUBDIR_DEPTH,
+    case_collision_path, policy_limit, read_proof_source,
 )
 
 ENTRY_PATH_RE = re.compile(r"^lean/Conjectures(?:/[A-Z][A-Za-z0-9_]*){2,6}\.lean$")
@@ -127,6 +128,9 @@ def validate_bundle(
         errors.append(f"missing or invalid entry file: {entry}")
     if not 1 <= len(files) <= max_bundle_files:
         errors.append(f"file count {len(files)} outside 1..{max_bundle_files}")
+    collision = case_collision_path(files)
+    if collision is not None:
+        errors.append(f"case-insensitive path collision between {collision[0]!r} and {collision[1]!r}")
     prefix = entry[:-5] + "/"
     total = 0
     manifest: list[dict[str, Any]] = []

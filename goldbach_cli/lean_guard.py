@@ -374,12 +374,29 @@ def read_submission_sources(repo_root, base, head, gap, kind):
     if kind not in ("prove", "refute") or entry not in changes or not 2 <= len(changes) <= 128:
         raise SystemExit("The task branch must add the assigned Lean file and up to 127 helper files.")
     prefix = entry.removesuffix(".lean") + "/"
+    seen_folded: dict[str, str] = {}
+    seen_dirs: dict[str, str] = {}
     for path, (_, mode, _, _, status) in changes.items():
         if (mode != "100644" or status != "A" or (path != entry and not path.startswith(prefix))
                 or not re.fullmatch(r"lean/(?:[A-Z][A-Za-z0-9_]*/)*[A-Z][A-Za-z0-9_]*\.lean", path)):
             raise SystemExit(f"Unexpected change in proof folder submission: {path!r}")
         if path != entry and path[len(prefix):].count("/") > MAX_SUBDIR_DEPTH:
             raise SystemExit(f"Helper subdirectory depth exceeds {MAX_SUBDIR_DEPTH}: {path!r}")
+        folded = path.casefold()
+        existing_rel = seen_folded.get(folded)
+        if existing_rel is not None and existing_rel != path:
+            raise SystemExit(f"REFUSED: case-insensitive path collision between {existing_rel!r} and {path!r}.")
+        seen_folded[folded] = path
+        parts = path.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            pfolded = parent.casefold()
+            existing_dir = seen_dirs.get(pfolded)
+            if existing_dir is not None and existing_dir != parent:
+                raise SystemExit(
+                    f"REFUSED: case-insensitive directory collision between {existing_dir!r} and {parent!r}."
+                )
+            seen_dirs[pfolded] = parent
 
     modules = {path.removeprefix("lean/").removesuffix(".lean").replace("/", ".") for path in changes}
     sources = {}

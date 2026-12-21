@@ -102,3 +102,8 @@ class ReviewTargets(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "already reviewed"):
                 review.review(SHA, "second", "unknown", "codex")
             write.assert_not_called()
+
+    def test_read_reviews_rejects_non_positive_or_bool_limit(self):
+        for bad_limit in (0, -1, True, False):
+            with self.subTest(bad_limit=bad_limit), self.assertRaisesRegex(ValueError, "positive"):
+                review.read_reviews(SHA, bad_limit)

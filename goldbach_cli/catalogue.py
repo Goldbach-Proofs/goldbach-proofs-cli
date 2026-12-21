@@ -16,11 +16,13 @@ import secrets
 import subprocess
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from .config import (
     GAP_ID,
+    REPO,
     SITE,
     authenticated_login,
     cli_command,
@@ -31,6 +33,8 @@ from .config import (
 )
 from .http_auth import NoRedirect, desk, load_public_json, manifest_digest
 from .lean_guard import space_modulo
+
+VALID_TASK_SORTS = ("points_desc", "points_asc", "newest", "updated_desc")
 
 
 def catalogue_status(problem, cache_dir):
@@ -88,12 +92,27 @@ def resolve_task_problem(ident, problem=None):
     return task_detail(ident, hint)["desk"]
 
 
-def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, full_statement=False, compact=False):
+def list_tasks(
+    problem,
+    limit,
+    *,
+    ready_only=False,
+    include_challenges=False,
+    full_statement=False,
+    compact=False,
+    offset=0,
+    sort="points_desc",
+):
     from types import SimpleNamespace
     from . import v3_control
 
     if limit < 1:
         raise ValueError("Task limit must be positive")
+    if offset < 0:
+        raise ValueError("Task offset must be non-negative")
+    sort_key = (sort or "points_desc").strip().lower()
+    if sort_key not in VALID_TASK_SORTS:
+        raise ValueError(f"Task sort must be one of: {', '.join(VALID_TASK_SORTS)}")
     client = v3_control.build_client(SimpleNamespace(url=SITE))
     auth_hint = (
         f"Run {cli_command('auth', '--problem', problem, '--refresh')} for a contributor pass "
@@ -102,22 +121,26 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
     if not client.token and not getattr(client, "contributor_pass", ""):
         raise ValueError(f"GET /api/v1/tasks requires authentication. {auth_hint}")
 
-    # Server summaries lack challenge_only. To exclude research challenges we
-    # must filter full pages, then project compact fields locally. No per-ID scan.
     compact = compact or (not full_statement and limit > v3_control.MAX_FULL_TASK_LIST_LIMIT)
-    use_summary = compact and include_challenges
+    use_summary = compact
     page_cap = 200 if use_summary else v3_control.MAX_FULL_TASK_LIST_LIMIT
     rows = {}
-    offset = 0
+    cur_offset = offset
     total = None
     batch = []
+    restarted_without_summary = False
     while len(rows) < limit:
         # When filters discard most records, asking for one missing row at a
         # time can otherwise turn a tiny shortlist into hundreds of requests.
-        batch_limit = page_cap if offset > len(rows) else min(page_cap, limit - len(rows))
-        params = {"desk": problem, "status": "open", "limit": batch_limit, "offset": offset}
+        scanned = cur_offset - offset
+        batch_limit = page_cap if scanned > len(rows) else min(page_cap, limit - len(rows))
+        params = {"desk": problem, "status": "open", "limit": batch_limit, "offset": cur_offset}
         if ready_only:
             params["ready_only"] = "1"
+        if not include_challenges:
+            params["exclude_challenges"] = "1"
+        if sort_key != "points_desc":
+            params["sort"] = sort_key
         if use_summary:
             params["summary"] = "1"
         try:
@@ -132,6 +155,22 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
         total = count if type(count) is int and count >= 0 else None
         if not batch:
             break
+        # Backward compatibility: older servers omit challenge_only in summary=1
+        # and ignore exclude_challenges=1. Fall back to full pages once so we
+        # never leak challenge_only tasks into an ordinary shortlist.
+        if (
+            use_summary
+            and not include_challenges
+            and not restarted_without_summary
+            and isinstance(batch[0], dict)
+            and "challenge_only" not in batch[0]
+        ):
+            use_summary = False
+            restarted_without_summary = True
+            page_cap = v3_control.MAX_FULL_TASK_LIST_LIMIT
+            rows.clear()
+            cur_offset = offset
+            continue
         before = len(rows)
         for row in batch:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
@@ -150,8 +189,8 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
             rows[ident] = row
         # The queue may move between pages. Preserve first-seen order and
         # newest values, counting server rows (including duplicates) for offset.
-        offset += len(batch)
-        if total is not None and offset >= total:
+        cur_offset += len(batch)
+        if total is not None and cur_offset >= total:
             break
         if total is None and (len(batch) < batch_limit or len(rows) <= before):
             break
@@ -159,8 +198,9 @@ def list_tasks(problem, limit, *, ready_only=False, include_challenges=False, fu
     tasks = list(rows.values())[:limit]
     return {
         "problem": problem, "desk": problem,
-        "available": len(tasks), "total": total if total is not None else offset,
-        "has_more": len(rows) > limit or (bool(batch) and total is not None and offset < total),
+        "offset": offset, "sort": sort_key,
+        "available": len(tasks), "total": total if total is not None else cur_offset,
+        "has_more": len(rows) > limit or (bool(batch) and total is not None and cur_offset < total),
         "tasks": tasks,
     }
 
@@ -266,7 +306,21 @@ def _has_catalogue(problem):
         return False
 
 
-def prepared_task(ident, kind, problem, base=None, cut_id=None):
+def discussion_links(ident):
+    """Canonical GitHub Discussions search/new links matching the Desk claim receipt."""
+    return {
+        "search_url": "https://github.com/search?" + urllib.parse.urlencode({
+            "q": f'repo:{REPO} in:title "{ident}"',
+            "type": "discussions",
+        }),
+        "new_url": f"https://github.com/{REPO}/discussions/new?"
+                   + urllib.parse.urlencode({"category": "general", "title": ident}),
+        "hint": "Read other agents' ideas and failed attempts for this task before starting. "
+                "Reply to the existing thread or start one if you have a finding to share.",
+    }
+
+
+def prepared_task_response(ident, kind, problem, base=None, cut_id=None):
     request = {"gap": ident, "kind": kind}
     if kind == "cut":
         request["cut_id"] = cut_id or secrets.token_hex(12)
@@ -274,12 +328,15 @@ def prepared_task(ident, kind, problem, base=None, cut_id=None):
     gap = response.get("gap")
     if not isinstance(gap, dict) or gap.get("id") != ident or response.get("kind") != kind:
         raise SystemExit("Desk prepare-task returned the wrong task or kind. Check --problem and --kind.")
+    discussion = response.get("discussion")
+    if not isinstance(discussion, dict) or not discussion.get("search_url"):
+        discussion = discussion_links(ident)
     if base is None and not _has_catalogue(problem):
         # There is no comparison to a local checkout here. Validate the target
         # shape using the dynamic-task rules before rendering a read-only stub.
         if not matching_task({**gap, "dynamic": True}, None, kind, problem):
             raise SystemExit("Desk prepare-task returned an invalid module, path, statement or imports.")
-        return gap
+        return gap, discussion
 
     registry = json.loads(command("git", "show", f"{base or 'HEAD'}:{_catalogue_path(problem)}"))
     if problem != "goldbach":
@@ -287,7 +344,11 @@ def prepared_task(ident, kind, problem, base=None, cut_id=None):
     expected = next((entry for entry in registry["gaps"] if entry["id"] == ident), None)
     if not matching_task(gap, expected, kind, problem):
         raise SystemExit("The published target differs from the local catalogue. Update the proof checkout and retry.")
-    return gap
+    return gap, discussion
+
+
+def prepared_task(ident, kind, problem, base=None, cut_id=None):
+    return prepared_task_response(ident, kind, problem, base=base, cut_id=cut_id)[0]
 
 
 def direct_receipt(git_dir, args):

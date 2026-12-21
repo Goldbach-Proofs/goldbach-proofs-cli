@@ -129,8 +129,50 @@ class TaskCommands(unittest.TestCase):
             self.assertEqual(res["tasks"][0]["points"], 9)
             self.assertNotIn("statement", res["tasks"][0])
             self.assertEqual([c.kwargs["params"]["offset"] for c in req.call_args_list], [0, 3, 4])
-            self.assertTrue(all("summary" not in c.kwargs["params"] for c in req.call_args_list))
+            self.assertTrue(
+                all(
+                    c.kwargs["params"].get("summary") == "1"
+                    and c.kwargs["params"].get("exclude_challenges") == "1"
+                    for c in req.call_args_list
+                )
+            )
             self.assertFalse(res["has_more"])
+
+    def test_compact_falls_back_to_full_pages_on_legacy_server_without_challenge_only(self):
+        legacy_summary = {"id": "L-erdos-legacy-1", "desk": "erdos", "status": "open", "points": 5}
+        full_rows = [
+            {**GAP, "id": "L-erdos-legacy-1", "challenge_only": True},
+            {**GAP, "id": "L-erdos-legacy-2", "challenge_only": False},
+        ]
+        with patch.object(v3_control, "build_client") as client:
+            req = client.return_value.request
+            req.side_effect = [
+                {"total": 2, "tasks": [legacy_summary]},
+                {"total": 2, "tasks": full_rows},
+            ]
+            res = json.loads(invoke("tasks", "--problem", "erdos", "--compact", "--limit", "2"))
+            self.assertEqual([r["id"] for r in res["tasks"]], ["L-erdos-legacy-2"])
+            self.assertEqual(req.call_count, 2)
+            self.assertEqual(req.call_args_list[0].kwargs["params"]["summary"], "1")
+            self.assertNotIn("summary", req.call_args_list[1].kwargs["params"])
+
+    def test_tasks_supports_offset_and_sort_on_top_level_and_v3(self):
+        with patch.object(v3_control, "build_client") as client:
+            req = client.return_value.request
+            req.return_value = {"total": 21, "tasks": [{**GAP, "desk": "erdos", "challenge_only": False}]}
+            res = json.loads(invoke("tasks", "--problem", "erdos", "--limit", "5", "--offset", "20", "--sort", "newest"))
+            self.assertEqual(res["offset"], 20)
+            self.assertEqual(res["sort"], "newest")
+            params = req.call_args.kwargs["params"]
+            self.assertEqual(params["offset"], 20)
+            self.assertEqual(params["sort"], "newest")
+            self.assertEqual(params["exclude_challenges"], "1")
+
+            req.reset_mock()
+            invoke("v3", "tasks", "--desk", "erdos", "--exclude-challenges", "--sort", "points_asc", "--json")
+            v3_params = req.call_args.kwargs["params"]
+            self.assertEqual(v3_params["exclude_challenges"], "1")
+            self.assertEqual(v3_params["sort"], "points_asc")
 
     def test_filtered_shortlist_does_not_page_one_challenge_at_a_time(self):
         with patch.object(v3_control, "build_client") as client:
@@ -227,6 +269,8 @@ class PrepareCommands(unittest.TestCase):
         ):
             result = json.loads(invoke("prepare", GAP["id"], "--problem", "erdos"))
             self.assertEqual(result["gap"], GAP)
+            self.assertIn(GAP["id"], result["discussion"]["search_url"])
+            self.assertIn(GAP["id"], result["discussion"]["new_url"])
             self.assertIn("theorem Conjectures.Erdos.Demo", result["template"])
             self.assertFalse(list(Path(tmp).iterdir()))
             desk.assert_called_once_with("prepare-task", {"gap": GAP["id"], "kind": "prove"}, problem="erdos")

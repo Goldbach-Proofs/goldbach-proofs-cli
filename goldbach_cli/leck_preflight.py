@@ -172,6 +172,10 @@ def _safe_extract_archive(archive_path: Path, dest_dir: Path, ext: str) -> None:
     if ext == "zip":
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
+                if "\\" in info.filename:
+                    raise SystemExit(f"Refusing unsafe zip member path: {info.filename!r}")
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    raise SystemExit(f"Refusing symlink in leck archive: {info.filename!r}")
                 rel = Path(info.filename)
                 if rel.is_absolute() or ".." in rel.parts:
                     raise SystemExit(f"Refusing unsafe zip member path: {info.filename!r}")
@@ -182,6 +186,8 @@ def _safe_extract_archive(archive_path: Path, dest_dir: Path, ext: str) -> None:
     elif ext == "tar.gz":
         with tarfile.open(archive_path, "r:gz") as tf:
             for member in tf.getmembers():
+                if "\\" in member.name:
+                    raise SystemExit(f"Refusing unsafe tar member path: {member.name!r}")
                 if member.issym() or member.islnk():
                     raise SystemExit(f"Refusing symlink/hardlink in leck archive: {member.name!r}")
                 rel = Path(member.name)
@@ -304,7 +310,13 @@ def ensure_leck_binary(
             _ensure_executable(kernel_bin)
 
         if install_dir.exists():
-            shutil.rmtree(install_dir, ignore_errors=True)
+            try:
+                shutil.rmtree(install_dir)
+            except OSError as exc:
+                raise SystemExit(
+                    f"Could not replace existing leck directory {install_dir} "
+                    f"(close any running leck process and retry): {exc}"
+                ) from None
         shutil.move(str(unpack_dir), str(install_dir))
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)

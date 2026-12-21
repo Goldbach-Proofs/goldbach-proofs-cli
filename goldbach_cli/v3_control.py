@@ -120,6 +120,8 @@ def api_request(url, headers, *, method="GET", body=None):
 
 def _json_object(raw: bytes, status: int, encoding: str) -> dict:
     """Do not turn an HTML login page, truncated gzip or JSON error into a successful response."""
+    if status in (202, 204) and not raw.strip():
+        return {}
     try:
         if encoding.strip().lower() == "gzip":
             raw = gzip.decompress(raw)
@@ -230,6 +232,12 @@ class Client:
                             delay = min(60.0, max(1.0, parsed_ra))
                     except ValueError:
                         pass
+                if status == 429 or delay >= 2.0:
+                    print(
+                        f"Server returned HTTP {status}; waiting {delay:g}s before retry "
+                        f"({attempt + 1}/{retry_attempts - 1})...",
+                        file=sys.stderr,
+                    )
                 time.sleep(delay)
                 continue
             break
@@ -439,6 +447,26 @@ def local_preflight(
     total = sum(len(v) for v in files.values())
     if total > max_bundle:
         errors.append(f"total size {total} exceeds {max_bundle}")
+    seen_folded: dict[str, str] = {}
+    seen_dirs: dict[str, str] = {}
+    for relpath in sorted(files):
+        folded = relpath.casefold()
+        existing_rel = seen_folded.get(folded)
+        if existing_rel is not None and existing_rel != relpath:
+            errors.append(f"{relpath}: case-insensitive path collision with {existing_rel!r}")
+        else:
+            seen_folded[folded] = relpath
+        parts = relpath.split("/")
+        for depth in range(1, len(parts)):
+            parent = "/".join(parts[:depth])
+            pfolded = parent.casefold()
+            existing_dir = seen_dirs.get(pfolded)
+            if existing_dir is not None and existing_dir != parent:
+                errors.append(
+                    f"{relpath}: case-insensitive directory collision between {existing_dir!r} and {parent!r}"
+                )
+            else:
+                seen_dirs[pfolded] = parent
     max_decompressed = policy_doc.get("max_bundle_decompressed_bytes")
     if max_decompressed is not None and (len(files) > 1 or total > 256 * 1024):
         gbdl_size = 9 + total + sum(40 + len(path.encode("utf-8")) for path in files)
@@ -592,6 +620,8 @@ def cmd_tasks(args: argparse.Namespace) -> None:
         "desk": args.desk,
         "status": args.status,
         "ready_only": "1" if args.ready else "",
+        "exclude_challenges": "1" if getattr(args, "exclude_challenges", False) else "",
+        "sort": getattr(args, "sort", "") if getattr(args, "sort", "points_desc") != "points_desc" else "",
         "q": args.query,
         "limit": args.limit,
         "offset": args.offset,
@@ -1381,11 +1411,16 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tasks.add_argument("--desk", default="")
     p_tasks.add_argument("--status", default="open", choices=["open", "proved", "refuted", "closed", "all"])
     p_tasks.add_argument("--ready", "--ready-only", action="store_true")
+    p_tasks.add_argument("--exclude-challenges", action="store_true",
+                         help="Omit challenge_only=true tasks from results and total")
+    p_tasks.add_argument("--sort", default="points_desc",
+                         choices=["points_desc", "points_asc", "newest", "updated_desc"],
+                         help="Ordering within each readiness tier (default: points_desc)")
     p_tasks.add_argument("-q", "--query", default="")
     p_tasks.add_argument("--limit", type=int, default=30)
     p_tasks.add_argument("--offset", type=int, default=0)
     p_tasks.add_argument("--summary", "--compact", action="store_true",
-                         help="Summary rows omit challenge flags and full statements. Enabled above 50 rows.")
+                         help="Return compact summary rows (including challenge_only). Enabled above 50 rows.")
     p_tasks.add_argument("--json", action="store_true")
     p_tasks.set_defaults(func=cmd_tasks)
 
