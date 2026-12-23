@@ -35,17 +35,37 @@ class LeanImportTests(unittest.TestCase):
         else:
             self.assertEqual(errors, [])
 
-    def test_common_header_accepts_comments_module_and_public_import(self):
+    def test_dependency_discovery_accepts_comments_but_raw_submission_guard_rejects_import_word(self):
         source = (
             "/- description /- nested -/ -/\nmodule\n-- section\n"
             "public import Mathlib.Data.Nat.Basic -- import graph\n"
             "import ResearchSupport.Defs\n\n-- import is a word in a comment\n" + THM
         )
-        self.check(source)
+        # Dependency discovery understands comments. CI scans the raw text at submission time.
+        self.assertEqual(lean_guard.parse_import_header(source),
+                         ([(4, "Mathlib.Data.Nat.Basic"), (5, "ResearchSupport.Defs")], []))
+        self.check(source, expected=r"(?:line |:)4: .*import")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Sample.lean"
             path.write_text(source, encoding="utf-8")
             self.assertEqual(leck_preflight._parse_imports(path), ["Mathlib.Data.Nat.Basic", "ResearchSupport.Defs"])
+
+    def test_raw_body_guard_distinguishes_commands_from_inline_cardinality(self):
+        head = "import Mathlib\nopen Finset\n"
+        for var in ("s", "T", "_x", "A1"):
+            with self.subTest(var=var):
+                example = f"example ({var} : Finset Nat) :\n    #{var} = {var}.card := rfl\n"
+                self.check(head + example + THM, expected=r"(?:line |:)4: .*#")
+        self.check(head + "example (s : Finset Nat) : Finset.card s = #s := rfl\n" + THM)
+        self.check(head + "example (s : Finset Nat) :\n    #(s) = s.card := rfl\n" + THM)
+        self.check("import Mathlib\ndef important := 1 -- imports, reimport, import_graph\n" + THM)
+
+    def test_raw_body_guard_includes_comments_and_otherwise_valid_header_syntax(self):
+        for line in ("-- dependency: import-graph", "/- import -/", "  import Mathlib", "import Mathlib -- note"):
+            with self.subTest(line=line):
+                self.check("import Mathlib\n" + line + "\n" + THM, expected=r"(?:line |:)2: .*import")
+        self.check("module\n\npublic import Mathlib\n\n-- ordinary comment\n" + THM)
+        self.check("import Mathlib\n" + THM + "-- import", expected=r"(?:line |:)3: .*import")
 
     def test_common_header_diagnostics_and_task_specific_grants(self):
         self.check(THM + "import Mathlib\n", expected="outside the file header")

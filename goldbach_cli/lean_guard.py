@@ -108,6 +108,43 @@ def strip_lean_comments(text: str) -> str:
     return "".join(out)
 
 
+# CI v4 scan_lean_file uses the raw header, even for files where the
+# comment-aware dependency parser below can still find the imports.
+_RAW_IMPORT = re.compile(r"(?:public )?import [A-Za-z0-9_.]+")
+_IMPORT_TOKEN = re.compile(r"\bimport\b")
+_HASH_COMMAND = re.compile(r"\s*#[A-Za-z_]")
+
+
+def _raw_body_errors(lines: list[str], prefix: str) -> list[str]:
+    errors: list[str] = []
+    header = True
+    allow_module = True
+    found_import = found_hash = False
+    for number, line in enumerate(lines, 1):
+        if header:
+            if not line:
+                continue
+            if (allow_module and line == "module") or _RAW_IMPORT.fullmatch(line):
+                allow_module = False
+                continue
+            header = False
+        if not found_import and _IMPORT_TOKEN.search(line):
+            found_import = True
+            errors.append(
+                f"{prefix}{number}: CI forbids the word 'import' outside the top header, even in comments. "
+                "Put imports on separate lines before comments, without indentation or trailing text."
+            )
+        if not found_hash and _HASH_COMMAND.match(line):
+            found_hash = True
+            errors.append(
+                f"{prefix}{number}: CI treats a leading '#' followed by an ASCII letter or '_' as a command. "
+                "For cardinalities use Finset.card or Cardinal.mk."
+            )
+        if found_import and found_hash:
+            break
+    return errors
+
+
 def check_source_guards(
     text: str,
     raw_len: int,
@@ -160,7 +197,7 @@ def check_source_guards(
                 "(without +kernel): filter invalid cases first (e.g. omega/norm_num) or use 'decide +kernel' "
                 "(split large ranges into chunks to avoid kernel peak-memory spikes)"
             )
-    return errors
+    return errors or _raw_body_errors(lines, prefix)
 
 
 _GUARD_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -175,7 +212,7 @@ BASE_IMPORTS = ("Mathlib", "Main", "Statements", "Lib.", "New.", "ResearchSuppor
 
 
 def parse_import_header(text: str):
-    """Match the server's optional module header and skip nested comments, preserving line numbers."""
+    """Discover dependencies across nested comments. Submission checks also inspect the raw text."""
     imports = []
     errors = []
     first_line = True
