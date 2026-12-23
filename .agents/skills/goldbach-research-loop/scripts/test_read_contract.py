@@ -53,6 +53,24 @@ class SurveyTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_new_candidates_are_compared_with_each_other_once(self):
+        import collision_check
+        with tempfile.TemporaryDirectory() as tmp:
+            new, corpus = Path(tmp)/"draft.json", Path(tmp)/"old.json"
+            corpus.write_text(json.dumps([{"id": "L-old", "text": "unrelated"}]))
+            rows = [{"id": "L-one", "text": "sum of squares for n = 10"},
+                    {"id": "L-two", "text": "sum of squares for n = 11"},
+                    {"id": "L-three", "text": "other"}]
+            new.write_text(json.dumps(rows))
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["check", "--new", str(new), "--corpus", str(corpus)]), redirect_stdout(out):
+                self.assertEqual(collision_check.main(), 1)
+            self.assertEqual(out.getvalue().count("L-one <-> L-two"), 1)
+            self.assertEqual(out.getvalue().count("<->"), 1)
+            new.write_text(json.dumps([rows[0], rows[2]]))
+            with patch.object(sys, "argv", ["check", "--new", str(new), "--corpus", str(corpus)]), redirect_stdout(out):
+                self.assertEqual(collision_check.main(), 0)
+
     def test_compare_supports_real_batches_and_detects_reuse_of_the_same_statement(self):
         import collision_check
         candidate = {"id": "L-new", "statement": "∀ x : Nat, x = x", "plain_statement": {"zh": "新文案"}}

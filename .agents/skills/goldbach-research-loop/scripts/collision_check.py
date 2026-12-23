@@ -7,7 +7,7 @@ directory if you want to keep it.
 
 Three passes:
   1. exact id collision
-  2. character 3-gram Jaccard similarity on normalised text
+  2. character 3-gram Jaccard similarity against the corpus and within the draft
   3. keyword sweep, so you can read the neighbourhood of each topic yourself
 
 Pass 2 is a screening tool only.  Character n-grams cannot see "the same
@@ -38,6 +38,7 @@ Exit code 0 when there is no exact id collision and nothing above the
 similarity threshold; 1 otherwise.  With --sweep-only the exit code is 0.
 """
 import argparse
+from itertools import combinations
 import json
 import re
 import sys
@@ -89,6 +90,10 @@ def jac(a, b):
     if not inter:
         return 0.0
     return inter / float(len(a) + len(b) - inter)
+
+
+def similarity(first, second):
+    return max(jac(x, y) for x in first["g"] for y in second["g"])
 
 
 def _task_rows(path):
@@ -206,7 +211,7 @@ def main():
     for r in new:
         scored = []
         for e in ex:
-            s = max(jac(x, y) for x in r["g"] for y in e["g"])
+            s = similarity(r, e)
             if s > 0:
                 scored.append((s, e))
         scored.sort(key=lambda x: -x[0])
@@ -227,11 +232,20 @@ def main():
             print("    %.3f %s [%s]" % (s, e["id"], e["route"]))
             print("         %s" % (e["zh"] or e["en"] or e["stmt"])[:160])
 
+    print("\n## 2b. within-batch candidates for independent merge review")
+    pairs = 0
+    for left, right in combinations(new, 2):
+        score = similarity(left, right)
+        if score >= a.thresh:
+            print(f"  {left['id']} <-> {right['id']}  similarity={score:.3f}")
+            pairs += 1
+    print(f"  {pairs} pair(s). Similarity alone does not establish redundancy.")
+
     sweep(ex)
     print("\nReminder: pass 2 cannot detect restated conjectures, and pass-3 "
           "built-in keywords cover additive combinatorics only. For other domains "
           "also run 'desk_api.py search <term> --status all' and read the hits.")
-    return 1 if (hits or flagged) else 0
+    return 1 if (hits or flagged or pairs) else 0
 
 
 if __name__ == "__main__":

@@ -169,7 +169,13 @@ def project(task, tier):
     return row
 
 
+def check_target(row):
+    if row.get("role") == "target" and row.get("challenge_only") is not True:
+        raise ValueError(f"{row.get('id')}: open targets require challenge_only=true")
+
+
 def validate_row(row):
+    check_target(row)
     unknown = set(row) - PUBLIC
     if unknown:
         raise ValueError("non-public task fields: " + ", ".join(sorted(unknown)))
@@ -224,6 +230,22 @@ def verify_external(ids, snapshot):
             raise ValueError("dependency statement hash mismatch: " + key)
 
 
+def check_distinct_goals(rows):
+    """Only byte-identical statements with the same inputs are a mechanical veto."""
+    seen = {}
+    for row in rows:
+        stmt = row.get("statement")
+        if not isinstance(stmt, str) or not stmt:
+            continue  # A dependency-only record has no goal to compare.
+        imports, deps = row.get("imports", []), row.get("depends_on", [])
+        if not all(isinstance(v, list) and all(isinstance(x, str) for x in v) for v in (imports, deps)):
+            raise ValueError("invalid imports or dependencies")
+        key = (str(row.get("desk", "")), stmt, tuple(imports), tuple(sorted(deps)))
+        if key in seen:
+            raise ValueError(f"same goal and inputs: {seen[key]} and {row['id']}")
+        seen[key] = row["id"]
+
+
 def validate_dependencies(rows):
     if any(not isinstance(row.get("id"), str) or not isinstance(row.get("depends_on", []), list)
            or not all(isinstance(d, str) and d.strip() for d in row.get("depends_on", [])) for row in rows):
@@ -231,6 +253,7 @@ def validate_dependencies(rows):
     by_id = {row["id"]: row for row in rows}
     if not rows or len(by_id) != len(rows):
         raise ValueError("empty batch or duplicate ID")
+    check_distinct_goals(rows)
     graph = {}
     for task in rows:
         deps = [d for d in task.get("depends_on", []) if d in by_id]

@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mols_release_gate as release_gate
 from check_texts import check_statement
-from task_contract import validate_dependencies
+from task_contract import check_distinct_goals, check_target, validate_dependencies
 
 
 PRODUCTION = "https://www.goldbach.tech"
@@ -75,10 +75,12 @@ def load_batch(path):
         if task_id in seen:
             raise ValueError("duplicate task ID: " + task_id)
         seen.add(task_id)
+        check_target(task)
         try:
             check_statement(task.get("statement"))
         except ValueError as exc:
             raise ValueError(f"{task_id}: {exc}") from exc
+    check_distinct_goals(tasks)
     return desk, tasks
 
 
