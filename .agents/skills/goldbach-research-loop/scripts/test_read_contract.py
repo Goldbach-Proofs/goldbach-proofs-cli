@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import desk_api as api
@@ -52,6 +53,39 @@ class SurveyTests(unittest.TestCase):
                                       "GOLDBACH_PROBE_TASK": "L-do-not-patch"}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+
+    def test_watcher_redacts_credentials_in_http_errors(self):
+        reader = TOKEN + r"\reader"
+        os.environ["GOLDBACH_AUTH_PASS"] = reader
+        body = {"error": f"denied: Bearer {TOKEN}", "details": [reader, 403]}
+        error = HTTPError(BASE, 403, "Forbidden", {}, Response(body))
+        with patch.object(watch.OPENER, "open", side_effect=error):
+            result = watch.http_get_json(BASE, "/api/v1/tasks", retries=1)
+        self.assertEqual(result, (403, {"error": "denied: Bearer [redacted]", "details": ["[redacted]", 403]}))
+
+    def test_watcher_masks_plain_text_in_desk_failure(self):
+        body = io.BytesIO(f"access denied for {TOKEN}".encode())
+        error = HTTPError(BASE, 401, "Unauthorized", {}, body)
+        with patch.object(watch.OPENER, "open", side_effect=error), self.assertRaises(RuntimeError) as failure:
+            watch.evaluate_desk(BASE, {"slug": "example"}, {})
+        message = str(failure.exception)
+        self.assertIn("HTTP 401", message)
+        self.assertIn("access denied for [redacted]", message)
+        self.assertNotIn(TOKEN, message)
+
+    def test_watcher_redacts_transport_error_after_retry(self):
+        reader = r"synthetic\reader"
+        os.environ["GOLDBACH_AUTH_PASS"] = reader
+        failure = OSError(f"offline: {reader} {TOKEN}")
+        with patch.object(watch.OPENER, "open", side_effect=failure), patch("time.sleep") as sleep:
+            result = watch.http_get_json(BASE, "/api/v1/tasks", retries=2)
+        sleep.assert_called_once()
+        self.assertEqual(result, (-1, {"error": "OSError('offline: [redacted] [redacted]')"}))
+
+    def test_watcher_preserves_successful_task_data(self):
+        body = {"tasks": [{"statement": TOKEN}]}
+        with patch.object(watch.OPENER, "open", return_value=Response(body)):
+            self.assertEqual(watch.http_get_json(BASE, "/api/v1/tasks"), (200, body))
 
     def test_new_candidates_are_compared_with_each_other_once(self):
         import collision_check

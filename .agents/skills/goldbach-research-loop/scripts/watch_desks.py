@@ -28,6 +28,29 @@ def utc_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _redact_error(value):
+    """Mask both process credentials after JSON decoding, including escaped text."""
+    credentials = {os.environ.get(name, "").strip() for name in ("GOLDBACH_TOKEN", "GOLDBACH_AUTH_PASS")}
+    credentials.discard("")
+    if isinstance(value, Exception):
+        # repr() can escape characters such as backslashes in the message.
+        value = repr(value)
+        credentials |= {repr(secret)[1:-1] for secret in credentials}
+    secrets = sorted(credentials, key=len, reverse=True)
+
+    def scrub(item):
+        if isinstance(item, dict):
+            return {scrub(key): scrub(val) for key, val in item.items()}
+        if isinstance(item, list):
+            return [scrub(val) for val in item]
+        if isinstance(item, str):
+            for secret in secrets:
+                item = item.replace(secret, "[redacted]")
+        return item
+
+    return scrub(value) if secrets else value
+
+
 def http_get_json(base_url: str, path: str, retries: int = 5) -> tuple[int, dict]:
     url = base_url.rstrip("/") + path
     headers = {
@@ -54,13 +77,13 @@ def http_get_json(base_url: str, path: str, retries: int = 5) -> tuple[int, dict
                 parsed = json.loads(raw) if raw.strip() else {"raw": raw}
             except Exception:
                 parsed = {"raw": raw}
-            return e.code, parsed
+            return e.code, _redact_error(parsed)
         except Exception as e:
             if attempt + 1 < retries:
                 time.sleep(delay)
                 delay *= 2
                 continue
-            return -1, {"error": repr(e)}
+            return -1, {"error": _redact_error(e)}
     return -1, {"error": "retries_exhausted"}
 
 
