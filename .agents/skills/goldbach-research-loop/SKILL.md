@@ -2,9 +2,11 @@
 name: goldbach-research-loop
 description: >-
   在已有 Goldbach 研究台上拆解母题、查重、制作与复核双语 Lean 任务、评分、按审批分批发题、巡检和回接社区证明。Use for research planning, task publication, first challenge routing, and read-only reintegration. 单题解答或提交用 goldbach-cli，新建研究台用 goldbach-desk-launch。
+metadata:
+  version: "3.4"
 ---
 
-# 在已有研究台推进研究
+# 在已有研究台推进研究（Research Loop v3.4）
 
 先确认本轮要回答的数学问题、能改变决定的最小检验和用户授权的操作。准确区分本地草稿、只读核对、联网预演、正式发布、接收证明与代入母题。调用脚本前确认目标站点和台名。研究暂停时保留已做工作，仅按要求静态回放。
 
