@@ -33,9 +33,12 @@ def _redact_error(value):
     credentials = {os.environ.get(name, "").strip() for name in ("GOLDBACH_TOKEN", "GOLDBACH_AUTH_PASS")}
     credentials.discard("")
     if isinstance(value, Exception):
-        # repr() can escape characters such as backslashes in the message.
         value = repr(value)
-        credentials |= {repr(secret)[1:-1] for secret in credentials}
+        # The surrounding message can force repr() to escape an apostrophe
+        # even when repr(secret) alone would use double quotes.
+        escaped = {repr(secret)[1:-1] for secret in credentials}
+        credentials.update(escaped)
+        credentials.update(text.replace("'", "\\'") for text in escaped)
     secrets = sorted(credentials, key=len, reverse=True)
 
     def scrub(item):

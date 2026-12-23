@@ -74,13 +74,14 @@ class SurveyTests(unittest.TestCase):
         self.assertNotIn(TOKEN, message)
 
     def test_watcher_redacts_transport_error_after_retry(self):
-        reader = r"synthetic\reader"
+        reader = r"synthetic\reader's"
         os.environ["GOLDBACH_AUTH_PASS"] = reader
-        failure = OSError(f"offline: {reader} {TOKEN}")
+        failure = OSError(f'offline: "{reader}" {TOKEN}')
         with patch.object(watch.OPENER, "open", side_effect=failure), patch("time.sleep") as sleep:
             result = watch.http_get_json(BASE, "/api/v1/tasks", retries=2)
         sleep.assert_called_once()
-        self.assertEqual(result, (-1, {"error": "OSError('offline: [redacted] [redacted]')"}))
+        expected = OSError('offline: "[redacted]" [redacted]')
+        self.assertEqual(result, (-1, {"error": repr(expected)}))
 
     def test_watcher_preserves_successful_task_data(self):
         body = {"tasks": [{"statement": TOKEN}]}
