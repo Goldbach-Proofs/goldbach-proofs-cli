@@ -92,15 +92,22 @@ def gate_names(t, commit):
 
 
 def bindings(body, base, t):
-    desk, _ = split(body)
+    desk, rows = split(body)
     context = {k: t.get(k) for k in BOUND_CONTEXT}
+    # Merge and reuse judgments depend on the other goals in this request.
+    peer_fields = BOUND_CONTEXT + ("source", "plain_statement", "brief")
+    peers = {row["id"]: {k: row.get(k) for k in peer_fields}
+             for row in rows if row["id"] != t["id"]}
+    comparison = {**context, "source": t.get("source")}
+    if peers:
+        comparison["peer_goals"] = peers
     address = {"base": base.rstrip("/"), "envelope_desk": desk, "task_id": t["id"]}
     payload = digest(body)
     fields = {
         "scope": context,
-        "dedupe": {**context, "source": t.get("source")},
-        "independent_review": {**context, "source": t.get("source"),
-                               "plain_statement": t.get("plain_statement"), "brief": t.get("brief")},
+        "dedupe": comparison,
+        "independent_review": {**comparison, "plain_statement": t.get("plain_statement"),
+                               "brief": t.get("brief")},
         "lean": context,
         "texts_score": t,
         "authorization": {"task": t, "envelope": payload},
@@ -269,6 +276,8 @@ def check_one(body, base, task, record, root, commit, now):
         errors.append("missing authors")
         authors = []
     reviewers = set()
+    wave_hash = None
+    batch_evidence = set()
     for name in gate_names(task, commit):
         check = checks.get(name)
         try:
@@ -297,6 +306,14 @@ def check_one(body, base, task, record, root, commit, now):
             if not isinstance(files, list) or not files:
                 raise ValueError("missing evidence")
             content = [checked_file(f, root) for f in files]
+            if name == "independent_review":
+                granularity = check.get("granularity")
+                if (not isinstance(granularity, dict) or granularity.get("decision") != "KEEP"
+                        or not badge(granularity, "parent_effect", "why_separate")):
+                    raise ValueError("granularity needs KEEP, parent_effect and why_separate")
+                if not present(granularity.get("wave_sha256")):
+                    raise ValueError("granularity needs the reviewed wave_sha256")
+                wave_hash = granularity["wave_sha256"].casefold()
             if name == "dedupe":
                 detail = check.get("dedupe")
                 verify_dedupe(detail, checked, now)
@@ -313,6 +330,8 @@ def check_one(body, base, task, record, root, commit, now):
                     if (not isinstance(evidence_hashes, list) or not evidence_hashes
                             or any(not present(h) or h.casefold() not in retained for h in evidence_hashes)):
                         raise ValueError(row["source"] + ": coverage not bound to attached evidence")
+                    if row["source"] == "batch":
+                        batch_evidence.update(h.casefold() for h in evidence_hashes)
                     for failure in row["failed_requests"]:
                         if failure.get("resolution") == "RETRIED_COMPLETE" and failure["recovery_evidence"].casefold() not in retained:
                             raise ValueError("claimed recovered request lacks bound recovery artifact")
@@ -363,6 +382,8 @@ def check_one(body, base, task, record, root, commit, now):
                 verify_preview(check, content, body)
         except (OSError, ValueError, TypeError) as e:
             errors.append(name + ": " + str(e))
+    if wave_hash and wave_hash not in batch_evidence:
+        errors.append("independent_review: wave_sha256 not bound to batch comparison evidence")
     return errors
 
 
@@ -426,6 +447,9 @@ def skeleton(body, base):
                   "statement_sha256": raw_hash(t["statement"].encode("utf-8")),
                   "gates": {k: {"status": "UNKNOWN", "fingerprint": v, "reviewer": "", "checked_at": "",
                                 "judgment": "", "evidence": [],
+                                **({"granularity": {"decision": "UNKNOWN", "parent_effect": "",
+                                                    "why_separate": "", "wave_sha256": ""}}
+                                   if k == "independent_review" else {}),
                                 **({"request_sha256": digest(body)} if k == "preview" else {}),
                                 **({"routing": {"desk": t.get("desk", desk), "cohort": "dynamic",
                                                 "contract_revision": "",

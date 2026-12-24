@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import desk_api as api
@@ -52,6 +53,58 @@ class SurveyTests(unittest.TestCase):
                                       "GOLDBACH_PROBE_TASK": "L-do-not-patch"}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+
+    def test_watcher_redacts_credentials_in_http_errors(self):
+        reader = TOKEN + r"\reader"
+        os.environ["GOLDBACH_AUTH_PASS"] = reader
+        body = {"error": f"denied: Bearer {TOKEN}", "details": [reader, 403]}
+        error = HTTPError(BASE, 403, "Forbidden", {}, Response(body))
+        with patch.object(watch.OPENER, "open", side_effect=error):
+            result = watch.http_get_json(BASE, "/api/v1/tasks", retries=1)
+        self.assertEqual(result, (403, {"error": "denied: Bearer [redacted]", "details": ["[redacted]", 403]}))
+
+    def test_watcher_masks_plain_text_in_desk_failure(self):
+        body = io.BytesIO(f"access denied for {TOKEN}".encode())
+        error = HTTPError(BASE, 401, "Unauthorized", {}, body)
+        with patch.object(watch.OPENER, "open", side_effect=error), self.assertRaises(RuntimeError) as failure:
+            watch.evaluate_desk(BASE, {"slug": "example"}, {})
+        message = str(failure.exception)
+        self.assertIn("HTTP 401", message)
+        self.assertIn("access denied for [redacted]", message)
+        self.assertNotIn(TOKEN, message)
+
+    def test_watcher_redacts_transport_error_after_retry(self):
+        reader = r"synthetic\reader's"
+        os.environ["GOLDBACH_AUTH_PASS"] = reader
+        failure = OSError(f'offline: "{reader}" {TOKEN}')
+        with patch.object(watch.OPENER, "open", side_effect=failure), patch("time.sleep") as sleep:
+            result = watch.http_get_json(BASE, "/api/v1/tasks", retries=2)
+        sleep.assert_called_once()
+        expected = OSError('offline: "[redacted]" [redacted]')
+        self.assertEqual(result, (-1, {"error": repr(expected)}))
+
+    def test_watcher_preserves_successful_task_data(self):
+        body = {"tasks": [{"statement": TOKEN}]}
+        with patch.object(watch.OPENER, "open", return_value=Response(body)):
+            self.assertEqual(watch.http_get_json(BASE, "/api/v1/tasks"), (200, body))
+
+    def test_new_candidates_are_compared_with_each_other_once(self):
+        import collision_check
+        with tempfile.TemporaryDirectory() as tmp:
+            new, corpus = Path(tmp)/"draft.json", Path(tmp)/"old.json"
+            corpus.write_text(json.dumps([{"id": "L-old", "text": "unrelated"}]))
+            rows = [{"id": "L-one", "text": "sum of squares for n = 10"},
+                    {"id": "L-two", "text": "sum of squares for n = 11"},
+                    {"id": "L-three", "text": "other"}]
+            new.write_text(json.dumps(rows))
+            out = io.StringIO()
+            with patch.object(sys, "argv", ["check", "--new", str(new), "--corpus", str(corpus)]), redirect_stdout(out):
+                self.assertEqual(collision_check.main(), 1)
+            self.assertEqual(out.getvalue().count("L-one <-> L-two"), 1)
+            self.assertEqual(out.getvalue().count("<->"), 1)
+            new.write_text(json.dumps([rows[0], rows[2]]))
+            with patch.object(sys, "argv", ["check", "--new", str(new), "--corpus", str(corpus)]), redirect_stdout(out):
+                self.assertEqual(collision_check.main(), 0)
 
     def test_compare_supports_real_batches_and_detects_reuse_of_the_same_statement(self):
         import collision_check

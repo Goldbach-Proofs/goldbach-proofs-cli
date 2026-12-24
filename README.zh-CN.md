@@ -130,7 +130,7 @@ goldbach-cli skills install goldbach-research-loop --dest .agents/skills
 | --- | --- | --- |
 | 做题、反驳、提交、查回执 | [goldbach-cli](.agents/skills/goldbach-cli/SKILL.md) | “只检查我这份反驳 ZIP 对应的回执，保留原研究台和方向，不要重交。” |
 | 建台、路线、首批题目 | [goldbach-desk-launch](.agents/skills/goldbach-desk-launch/SKILL.md) | “离线检查 desk.json 的题号前缀和路线依赖，列出错误，不要联网。” |
-| 研究、查重、评分、发题审核 | [goldbach-research-loop](.agents/skills/goldbach-research-loop/SKILL.md) | “用本地五流样例生成审核草稿，指出尚缺的证据，不要发布。” |
+| 研究、查重、评分、发题审核 | [goldbach-research-loop](.agents/skills/goldbach-research-loop/SKILL.md) v3.4 | “用本地五流样例生成审核草稿，指出尚缺的证据，不要发布。” |
 
 本版新建研究台默认使用 `reserve`。旧版本可能默认公开，建议始终在文件中明确填写 `visibility`。任务可见性只接受 `public` 和 `reserve`。
 

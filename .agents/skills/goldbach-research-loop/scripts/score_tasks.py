@@ -38,7 +38,8 @@ import sys
 sys.dont_write_bytecode = True          # keep the skill directory clean
 
 from desk_response import emit
-from task_contract import BANDS, project, validate_dependencies, validate_row, verify_external, scan_precedence_trap
+from task_contract import (BANDS, check_target, project, validate_dependencies, validate_row,
+                           verify_external, scan_precedence_trap)
 
 MACHINERY_PTS = {
     "simple": {"M0": 0, "M1": 0, "M2": 1, "M3": 1, "M4": 1},
@@ -383,8 +384,7 @@ def batch_envelope(rows):
     for i, row in enumerate(rows):
         if any(positions.get(dep, -1) >= i for dep in row.get("depends_on", [])):
             raise ValueError("place dependencies first for " + row["id"])
-        if row.get("role") == "target" and row.get("challenge_only") is not True:
-            raise ValueError("review challenge_only for the open target " + row["id"])
+        check_target(row)
     return {"desk": desk, "tasks": rows}
 
 
