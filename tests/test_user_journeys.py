@@ -167,7 +167,8 @@ class UserJourneys(unittest.TestCase):
         self.assertEqual(json.loads(self.invoke(*args, "--status").stdout)["state"], "accepted")
         self.assertEqual([(method, path) for method, path, *_ in self.site.calls], [
             ("GET", "/api/v1/tasks"), ("GET", "/api/v1/tasks"), ("GET", "/api/v1/tasks/" + ID),
-            ("POST", DESK + "prepare-task"), ("POST", DESK + "prepare-task"), ("POST", DESK + "prepare-task"),
+            ("POST", DESK + "prepare-task"), ("GET", "/api/v1/agent-exchange/entries"),
+            ("POST", DESK + "prepare-task"), ("POST", DESK + "prepare-task"),
             ("POST", DESK + "submit-direct"), ("PUT", "/upload"), ("POST", DESK + "status"),
         ])
         register, upload, status = self.site.calls[-3:]

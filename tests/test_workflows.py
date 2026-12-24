@@ -247,7 +247,9 @@ class PrepareCommands(unittest.TestCase):
         ident = "L-example-123-some-long-name"
         with tempfile.TemporaryDirectory() as tmp, working_directory(tmp), (
             patch.object(v3_control, "build_client")
-        ) as build, patch.object(catalogue, "desk", return_value={"gap": {**GAP, "id": ident}, "kind": "prove"}) as rpc:
+        ) as build, patch.object(catalogue, "desk", return_value={"gap": {**GAP, "id": ident}, "kind": "prove"}) as rpc, (
+            patch.object(entrypoint, "peek_exchange_count", return_value=None)
+        ):
             client = build.return_value
             client.request.return_value = {"id": ident, "desk": "example-123"}
             invoke("prepare", ident)
