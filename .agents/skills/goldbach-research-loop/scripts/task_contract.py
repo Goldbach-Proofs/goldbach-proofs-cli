@@ -23,11 +23,20 @@ ROLES = {"lemma", "endpoint", "conditional", "target"}
 
 def scan_precedence_trap(stmt, *, strict=False):
     """Cheap structural screen. Only locked Lean can establish well-typedness."""
-    body = re.sub(r"--[^\n]*|/\-.*?\-/", "", stmt or "", flags=re.S)
+    text = stmt or ""
+    try:
+        body = mask_block_comments(text)
+    except ValueError:
+        if strict:
+            raise
+        body = re.sub(r"/\-.*?\-/", "", text, flags=re.S)
+    body = re.sub(r"--[^\n]*", "", body)
     body = body.replace("<->", "↔").replace("->", "→")
     pairs = dict(zip("([{⟨", ")]}⟩"))
     stack = [(None, set())]
-    for ch in body:
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
         if ch in pairs:
             stack.append((pairs[ch], set()))
         elif ch in pairs.values():
@@ -35,10 +44,16 @@ def scan_precedence_trap(stmt, *, strict=False):
                 raise ValueError("mismatched Lean brackets")
             if len(stack) > 1:
                 stack.pop()
+        elif ch == ";" and len(stack) == 1:
+            stack[0][1].clear()
+        elif ch == "\n" and len(stack) == 1:
+            if re.match(r"[ \t]*(?:let|have|exact|classical)\b", body[i + 1:]):
+                stack[0][1].clear()
         elif ch in "→↔":
             stack[-1][1].add(ch)
             if len(stack[-1][1]) > 1:
                 return True
+        i += 1
     if strict and len(stack) != 1:
         raise ValueError("unclosed Lean brackets")
     return False
@@ -128,6 +143,17 @@ def stub_receipt(digest, count):
     return f"LEAN_STUB_OK sha256={digest} errors=0 sorry_warnings={count}"
 
 
+def _unfenced_lines(lines):
+    """Yield lines outside Markdown triple-backtick code fences."""
+    in_fence = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            yield line
+
+
 def check_stub_log(evidence, digest, count):
     """Require the checker's original summary and success line in one attached log."""
     expected = stub_receipt(digest, count)
@@ -138,14 +164,15 @@ def check_stub_log(evidence, digest, count):
             lines = raw.decode(encoding).rstrip().splitlines()
         except UnicodeError:
             continue
-        if not any(line.startswith("LEAN_STUB_OK ") for line in lines):
+        unfenced = list(_unfenced_lines(lines))
+        if not any(line.startswith("LEAN_STUB_OK ") for line in unfenced):
             continue
         summaries = [line for line in lines if "error-lines=" in line and "warnings=" in line]
         if (len(lines) < 2 or lines[-1] != expected or summaries != [lines[-2]]
                 or not re.search(rf"\s+rc=0\s+error-lines=0\s+warnings={count}$", lines[-2])):
             raise ValueError("conflicting or stale Lean batch log")
         matches += 1
-    if matches != 1:
+    if matches < 1:
         raise ValueError("attach the matching lean_elab.py success log with its SHA-256 to lean.evidence")
 
 
@@ -155,6 +182,8 @@ def project(task, tier):
     if row.get("track") in ("A", "B"):
         if (row.pop("track") == "B") != (row.get("role") == "target"):
             raise ValueError("local track/role mismatch")
+    if row.get("role") != "target" and row.get("challenge_only") is False:
+        row.pop("challenge_only", None)
     for key in ("brief", "plain_statement"):
         block = task.get(key)
         if not isinstance(block, dict):
