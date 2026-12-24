@@ -248,3 +248,42 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["observation"], "EMPTY_DESK")
         self.assertEqual(call.call_args.args[0], "GET")
         self.assertIn("/api/v1/tasks?", call.call_args.args[1])
+
+    def test_auth_and_publisher_send_gzip_and_decode_compressed_responses(self):
+        import gzip
+        import publish_tasks as publisher
+
+        class GzipResponse(io.BytesIO):
+            def __init__(self, value, status=200):
+                super().__init__(gzip.compress(json.dumps(value).encode("utf-8")))
+                self.status = status
+                self.headers = {"Content-Encoding": "gzip"}
+
+        def require_gzip(req, **kwargs):
+            encoding = (req.get_header("Accept-encoding") or "").lower()
+            if "gzip" not in encoding:
+                body = io.BytesIO(b'{"error":"compression_required"}')
+                raise HTTPError(req.full_url, 406, "Not Acceptable", {}, body)
+            path = urlsplit(req.full_url).path
+            if path.endswith("/whoami"):
+                return GzipResponse({"scopes": ["publish"]})
+            if path.endswith("/routes"):
+                return GzipResponse({"routes": []})
+            if path.endswith("/tasks/L-gz-1"):
+                return GzipResponse({"id": "L-gz-1", "status": "open", "desk": "five-flow"})
+            if path.endswith("/tasks/L-gz-err"):
+                err_body = GzipResponse({"error": "not_found"}, status=404)
+                raise HTTPError(req.full_url, 404, "Not Found", err_body.headers, err_body)
+            return GzipResponse({"ok": True})
+
+        with patch("urllib.request.urlopen", side_effect=require_gzip):
+            self.assertEqual(auth.routes_status(TOKEN), 200)
+            self.assertTrue(auth.whoami_can_publish(TOKEN))
+
+        client = publisher.Client(BASE, "gb_synthetic_token_0123456789")
+        with patch.object(client.opener, "open", side_effect=require_gzip), redirect_stdout(io.StringIO()):
+            client.check_scope()
+            row = client.read_task("L-gz-1")
+            self.assertEqual(row["id"], "L-gz-1")
+            with self.assertRaisesRegex(publisher.PublishError, "HTTP 404.*not_found"):
+                client.read_task("L-gz-err")
