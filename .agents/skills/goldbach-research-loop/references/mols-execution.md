@@ -17,7 +17,7 @@ R22–R23 的证书接口及数据接线保留为辅助成果，原轮号与证�
 
 ## 2. 用实际发布客户端，而不是绕开它
 
-最近 MOLS 五题的历史 wrapper 直接用 publish_tasks.py 的 Client.request；受支持的 desk_api.py post 现在也走同一门禁，短路在任务 HTTP 请求前，其中 desk_api 的失败短路在凭据 PATCH 探测前。历史 root 包装脚本及回执是原始证据，不再作为新发题入口（它们可能先写本地 commit-sent 标记）；直接走已批准清单及 desk_api.py。其他题台复用[通用发布检查](difficulty-and-review-guide.md#43-发布)，无需引入本机 MOLS 运行配置。不要用裸 HTTP 绕过本地门禁。
+最近 MOLS 五题的历史 wrapper 直接用 publish_tasks.py 的 Client.request；受支持的 desk_api.py post 现在也走同一门禁，短路在只读 /api/v1/whoami 凭据检查与任务 HTTP 请求前（普通预演与发布不再执行 PATCH 探测）。历史 root 包装脚本及回执是原始证据，不再作为新发题入口（它们可能先写本地 commit-sent 标记）；直接走已批准清单及 desk_api.py。其他题台复用[通用发布检查](difficulty-and-review-guide.md#43-发布)，无需引入本机 MOLS 运行配置。不要用裸 HTTP 绕过本地门禁。
 
 1. 冻结真正将发送的 JSON，按题或可独立请求的依赖组保存。运行 py -3 -X utf8 scripts/mols_release_gate.py template PAYLOAD，把输出保存于同批 approved-queue 旁为 release-review.json，初始全 UNKNOWN，仅填真实证据。持久引用原审阅页、批准记录和原始回执，不另开同内容的放行表。
 2. 每题总记录绑定完整任务规范化 JSON 的 SHA-256 和题面 UTF-8 字节 SHA-256；每门的 fingerprint 只绑定它实际依赖的输入。修改后先比较新模板，保留没有变的门与原时点，只重查受影响的门。任务级封套、授权及预演须重绑，不把文件行尾或键顺序变动误当题面变化。保留 RFC 3339 UTC 实核时间、真实作者/核查人、判语和每份证据的路径及原字节 SHA。独审和查重价值复核须由两名不同的非作者签认。

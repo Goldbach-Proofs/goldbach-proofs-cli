@@ -193,6 +193,8 @@ def compare_task(task, row):
     differences = []
     for key, expected in fields.items():
         values = [obj[key] for obj in (row, meta) if key in obj]
+        if key == "challenge_only" and expected is False and not values and task.get("role") != "target":
+            continue
         if not values or any(type(v) is not type(expected) or v != expected for v in values):
             differences.append(key)
     if differences:
@@ -438,23 +440,78 @@ ROUTING_CHECKS = ("research_opt_in", "ordinary_recommendation_excluded",
                   "ordinary_claim_excluded", "dynamic_creation_supported")
 
 
+def _gate_scaffold(gate_name, task, desk, body, batch_ids):
+    if gate_name == "scope":
+        if is_mols(task, desk):
+            return {"scope": {"object": "", "version": "", "mapping": "",
+                              "evidence_scope": "UNKNOWN", "claim_scope": "UNKNOWN", "outcome": "UNKNOWN"}}
+        return {"scope": {"object": "", "version": "", "mapping": ""}}
+    if gate_name == "dedupe":
+        external = set(task.get("depends_on", [])) - batch_ids
+        dedupe_body = {
+            "remaining_work": "",
+            "judgment": "",
+            "nearby": [],
+            "sources": [
+                {
+                    "source": src,
+                    "scope": "",
+                    "version": "",
+                    "checked_at": "",
+                    "expected": 0,
+                    "actual": 0,
+                    "pagination_complete": False,
+                    "outcome": "UNKNOWN",
+                    "evidence_sha256": [],
+                    "failed_requests": [],
+                    **({"phase": "pre_release", "status_filter": "all"}
+                       if src in ("desk_all", "across_desks") else {}),
+                }
+                for src in sorted(SOURCES)
+            ],
+        }
+        if external:
+            dedupe_body["dependency_snapshot_sha256"] = ""
+        return {"dedupe": dedupe_body}
+    if gate_name == "independent_review":
+        return {"granularity": {"decision": "UNKNOWN", "parent_effect": "",
+                                "why_separate": "", "wave_sha256": ""}}
+    if gate_name == "lean":
+        return {"lean": {
+            "toolchain": "",
+            "dependency_revision": "",
+            "stub_sha256": "",
+            "exit_code": None,
+            "extracted_statement_sha256": raw_hash(task["statement"].encode("utf-8")),
+        }}
+    if gate_name == "texts_score":
+        return {"text_score": {
+            "band": "",
+            "rubric_revision": "",
+            "hard_errors": None,
+            "points_base": task.get("points_base"),
+        }}
+    if gate_name == "authorization":
+        return {"authorization": {"reference": "", "actions": []}}
+    if gate_name == "preview":
+        return {"request_sha256": digest(body)}
+    if gate_name == "track_b_routing":
+        return {"routing": {"desk": task.get("desk", desk), "cohort": "dynamic",
+                            "contract_revision": "", **dict.fromkeys(ROUTING_CHECKS, "UNKNOWN")}}
+    return {}
+
+
 def skeleton(body, base):
     desk, rows = split(body)
     validate_dependencies(rows)
+    batch_ids = {t["id"] for t in rows}
     schema = "mols-release-v1" if any(is_mols(t, desk) for t in rows) else "research-release-v1"
     return {"schema": schema, "base": base.rstrip("/"), "tasks": {
         t["id"]: {"authors": [], "payload_sha256": digest(t),
                   "statement_sha256": raw_hash(t["statement"].encode("utf-8")),
                   "gates": {k: {"status": "UNKNOWN", "fingerprint": v, "reviewer": "", "checked_at": "",
                                 "judgment": "", "evidence": [],
-                                **({"granularity": {"decision": "UNKNOWN", "parent_effect": "",
-                                                    "why_separate": "", "wave_sha256": ""}}
-                                   if k == "independent_review" else {}),
-                                **({"request_sha256": digest(body)} if k == "preview" else {}),
-                                **({"routing": {"desk": t.get("desk", desk), "cohort": "dynamic",
-                                                "contract_revision": "",
-                                                **dict.fromkeys(ROUTING_CHECKS, "UNKNOWN")}}
-                                   if k == "track_b_routing" else {})}
+                                **_gate_scaffold(k, t, desk, body, batch_ids)}
                             for k, v in bindings(body, base, t).items() if k in gate_names(t, True)}}
         for t in rows}}
 

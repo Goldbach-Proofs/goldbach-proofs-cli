@@ -135,9 +135,9 @@ theorem <ModuleCamel> :
 
 #### 使用同一份审阅页
 
-1. 冻结每个实际请求。通用格式为 `{"tasks":[...]}`，按部署需要保留外层 `desk`，各行也须标明同一题台。`publish-json` 将单题或数组包装为 `tasks`，按指定批量分组。生成模板时使用**包装、分组后的实际请求**。每组离线运行 `python scripts/mols_release_gate.py template BODY.json --base SITE`。十阶 MOLS 用 `mols-release-v1`，其余用 `research-release-v1`。模板只含 UNKNOWN。同一站点的多批可合并各自模板的 `tasks` 映射，保留每批指纹和完整原证据。
+1. 冻结每个实际请求。通用格式为 `{"tasks":[...]}`，按部署需要保留外层 `desk`，各行也须标明同一题台。`publish-json` 将单题或数组包装为 `tasks`，按指定批量分组。生成模板时使用**包装、分组后的实际请求**。每组离线运行 `python scripts/mols_release_gate.py template BODY.json --base SITE --out review.json`。十阶 MOLS 用 `mols-release-v1`，其余用 `research-release-v1`。模板只含 UNKNOWN。同一站点的多批可合并各自模板的 `tasks` 映射，保留每批指纹和完整原证据。
 2. 填实际作者、门项、核对人、实核 UTC、判断和证据路径及 SHA-256。非作者甲在 `independent_review` 核数学和公开可开工性，另一名非作者在 `dedupe` 核四源查重、真实依赖与净价值。保留整波复核位置。通用 `scope.scope` 至少填 `object/version/mapping`，涉及分层证据时按实际范围填全。其余键沿用[审阅字段说明](mols-execution.md#2-用实际发布客户端而不是绕开它)第 2–5 项。五档用 `simple/medium/hard/research_theorem/research_open`。B 的分流证据必须对应本台。旧记录只复核指纹或要求改变的门，不能自动补签。 涉及批外前置时复用[全状态快照](task-scoring-rubric.md#双轨与评分映射)核对已证版本。
-3. 把 `GOLDBACH_RELEASE_REVIEW` 指向该页。离线跑 `python scripts/mols_release_gate.py preview BODY.json --base SITE`。过门后才可在授权内进行线上预演。将原始同步回执或同作业受理及终态文件绑定到 `preview`，再用相同命令把 `preview` 换成 `commit` 做离线检查。预演和回读均按下节比对。缺字段或有差异就保留待核。未过门的题不能混发，合格项如需重组仅重绑改变的门。
+3. 把 `GOLDBACH_RELEASE_REVIEW` 指向该页。离线跑 `python scripts/mols_release_gate.py preview BODY.json --base SITE --review review.json`。过门后才可在授权内进行线上预演。将原始同步回执或同作业受理及终态文件绑定到 `preview`，再用相同命令把 `preview` 换成 `commit` 做离线检查。预演和回读均按下节比对。缺字段或有差异就保留待核。未过门的题不能混发，合格项如需重组仅重绑改变的门。
 4. 正式写入须在已有授权覆盖范围内。按依赖顺序用 `desk_api.py post BODY.json --commit`，或在对应站点用 `publish_tasks.py publish-json BODY.json --publish`。后者核对已审预演，避免重复排队。异步仅续查原作业，终态通过后再回读。离线脚本无法认证实际身份、授权真实性、外部依赖已证明或数学结论。
 
 ### 4.4 回读校验
