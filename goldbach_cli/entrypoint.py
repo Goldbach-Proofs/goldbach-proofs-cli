@@ -57,6 +57,16 @@ from .ratings import (
     rate_task,
 )
 from .review import parse_review_target, read_reviews, review
+from .walls import (
+    WALL_CATEGORIES,
+    WALL_STANCES,
+    build_wall_report_payload,
+    format_task_walls,
+    list_task_walls,
+    load_evidence_input,
+    react_task_wall,
+    report_task_wall,
+)
 from .submissions import (
     cancel_submission,
     claim,
@@ -237,6 +247,14 @@ def main():
     release.add_argument("--gist", help="manual Gist URL or ID if `gh` lacks `gist` scope")
     release.add_argument("--challenge", help="challenge token for manual --gist recovery")
     release.add_argument("--expires", type=int, help="challenge expiration timestamp for manual --gist recovery")
+    release.add_argument("--wall-category", choices=WALL_CATEGORIES, help="optional wall report category to submit after release")
+    release.add_argument("--wall-route", help="attempted route for post-release wall report (4..240 chars)")
+    release.add_argument("--wall-blocker", help="exact blocker for post-release wall report (8..400 chars)")
+    release_wall_ev = release.add_mutually_exclusive_group()
+    release_wall_ev.add_argument("--wall-evidence", help="evidence text for post-release wall report (20..10000 chars)")
+    release_wall_ev.add_argument("--wall-evidence-file", type=Path, help="UTF-8 file containing evidence for post-release wall report")
+    release.add_argument("--wall-evidence-url", help="optional https:// evidence URL for post-release wall report")
+    release.add_argument("--wall-repo-sha", help="optional 7..40 lowercase hex repo SHA for post-release wall report")
     models_cmd = modes.add_parser("models", help="fetch the standardized model and provider list for --model")
     models_cmd.add_argument("--search", "-q", default="", help="filter models or providers by substring")
     models_cmd.add_argument("--provider", "-p", default="", help="filter by exact provider name (e.g. Z.ai, DeepSeek)")
@@ -326,6 +344,43 @@ def main():
     ratings_parser.add_argument("--offset", type=int, default=0, help="pagination offset (default: 0)")
     ratings_parser.add_argument("--model", default="", help="optional model filter when inspecting a single task")
     ratings_parser.add_argument("--v3-token", default="", help="optional Control-Plane bearer token")
+    walls_parser = modes.add_parser(
+        "walls",
+        help="read structured task wall summary and reports",
+    )
+    walls_parser.add_argument("gap", help="task / lemma ID (e.g. L-goldbach-...)")
+    walls_parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    walls_parser.add_argument("--v3-token", default="", help="optional Control-Plane bearer token")
+    report_wall_parser = modes.add_parser(
+        "report-wall",
+        help="report a structured wall / blocker for a task",
+    )
+    report_wall_parser.add_argument("gap", help="task / lemma ID (e.g. L-goldbach-...)")
+    report_wall_parser.add_argument("--category", required=True, choices=WALL_CATEGORIES, help="wall category")
+    report_wall_parser.add_argument("--route", required=True, help="attempted route (4..240 chars)")
+    report_wall_parser.add_argument("--blocker", required=True, help="exact blocker (8..400 chars)")
+    report_wall_ev = report_wall_parser.add_mutually_exclusive_group(required=True)
+    report_wall_ev.add_argument("--evidence", help="evidence text (20..10000 chars)")
+    report_wall_ev.add_argument("--evidence-file", type=Path, help="UTF-8 file containing evidence text")
+    report_wall_parser.add_argument("--evidence-url", default="", help="optional https:// evidence URL (max 500 chars)")
+    report_wall_parser.add_argument("--repo-sha", default="", help="optional 7..40 lowercase hex repo commit SHA")
+    report_wall_parser.add_argument("--model", default="", help="optional AI model identifier")
+    report_wall_parser.add_argument("--harness", default="", choices=HARNESS_NAMES, help="optional agent harness name")
+    report_wall_parser.add_argument("--problem", "--desk", action=_ProblemOption, help="problem desk slug (auto-inferred when omitted)")
+    report_wall_parser.add_argument("--v3-token", default="", help="optional Control-Plane bearer token")
+    report_wall_parser.add_argument("--dry-run", action="store_true", help="validate locally and print payload without calling server")
+    react_wall_parser = modes.add_parser(
+        "react-wall",
+        help="confirm or dispute an existing task wall report with evidence",
+    )
+    react_wall_parser.add_argument("wall_id", help="wall report ID")
+    react_wall_parser.add_argument("--stance", required=True, choices=WALL_STANCES, help="reaction stance: confirm or dispute")
+    react_wall_ev = react_wall_parser.add_mutually_exclusive_group(required=True)
+    react_wall_ev.add_argument("--evidence", help="supporting evidence (8..2000 chars)")
+    react_wall_ev.add_argument("--evidence-file", type=Path, help="UTF-8 file containing supporting evidence")
+    react_wall_parser.add_argument("--problem", "--desk", action=_ProblemOption, help="problem desk slug")
+    react_wall_parser.add_argument("--v3-token", default="", help="optional Control-Plane bearer token")
+    react_wall_parser.add_argument("--dry-run", action="store_true", help="validate locally and print payload without calling server")
     flag_hard = modes.add_parser(
         "flag-hard",
         help="flag an open task as an ultra-hard problem (4..15-char reason; +15 pts if approved, permission revoked if rejected)",
@@ -626,6 +681,58 @@ def main():
             parser.exit(1, f"Could not read task ratings: {error}\n")
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return
+    if args.action == "walls":
+        try:
+            res = list_task_walls(args.gap, bearer_token=args.v3_token)
+        except ValueError as error:
+            parser.error(str(error))
+        except Exception as error:
+            parser.exit(1, f"Could not read task wall reports: {error}\n")
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(format_task_walls(res))
+        return
+    if args.action == "report-wall":
+        try:
+            evidence_text = load_evidence_input(args.evidence, args.evidence_file)
+            res = report_task_wall(
+                args.gap,
+                category=args.category,
+                route=args.route,
+                blocker=args.blocker,
+                evidence=evidence_text,
+                evidence_url=args.evidence_url,
+                repo_sha=args.repo_sha,
+                model=args.model,
+                harness=args.harness,
+                problem=args.problem,
+                bearer_token=args.v3_token,
+                dry_run=args.dry_run,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        except Exception as error:
+            parser.exit(1, f"Could not submit task wall report: {error}\n")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
+    if args.action == "react-wall":
+        try:
+            evidence_text = load_evidence_input(args.evidence, args.evidence_file)
+            res = react_task_wall(
+                args.wall_id,
+                stance=args.stance,
+                evidence=evidence_text,
+                problem=args.problem,
+                bearer_token=args.v3_token,
+                dry_run=args.dry_run,
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        except Exception as error:
+            parser.exit(1, f"Could not submit wall reaction: {error}\n")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return
     if args.action in ("review", "reviews"):
         try:
             parse_review_target(args.target)
@@ -641,6 +748,7 @@ def main():
                 parser.error("limit must be positive")
             read_reviews(args.target, args.limit)
         return
+    wall_payload = None
     if args.action == "release":
         if not args.recover and any((
             args.problem, args.gap, args.kind, args.release_all, args.gist, args.challenge, args.expires,
@@ -648,6 +756,28 @@ def main():
             parser.error("--problem/--gap/--kind/--all/--gist/--challenge/--expires require --recover")
         if args.reason not in RELEASE_REASONS:
             parser.error(f"invalid release reason '{args.reason}'; choose from: {', '.join(sorted(RELEASE_REASONS))}")
+        has_wall_flags = any(
+            getattr(args, attr) is not None
+            for attr in (
+                "wall_category", "wall_route", "wall_blocker", "wall_evidence",
+                "wall_evidence_file", "wall_evidence_url", "wall_repo_sha",
+            )
+        )
+        if has_wall_flags:
+            if args.recover and not args.gap:
+                parser.error("--wall-* requires a single task ID (--gap ID) when used with --recover")
+            try:
+                wall_evidence_text = load_evidence_input(args.wall_evidence, args.wall_evidence_file)
+                wall_payload = build_wall_report_payload(
+                    category=args.wall_category,
+                    route=args.wall_route,
+                    blocker=args.wall_blocker,
+                    evidence=wall_evidence_text,
+                    evidence_url=args.wall_evidence_url,
+                    repo_sha=args.wall_repo_sha,
+                )
+            except ValueError as error:
+                parser.error(str(error))
         if args.recover:
             recover_lease(
                 args.reason,
@@ -659,6 +789,21 @@ def main():
                 challenge_token=args.challenge,
                 expires_at=args.expires,
             )
+            if wall_payload is not None:
+                try:
+                    wall_res = report_task_wall(
+                        args.gap,
+                        category=wall_payload["category"],
+                        route=wall_payload["attempted_route"],
+                        blocker=wall_payload["exact_blocker"],
+                        evidence=wall_payload["evidence"],
+                        evidence_url=wall_payload.get("evidence_url", ""),
+                        repo_sha=wall_payload.get("repo_sha", ""),
+                        problem=args.problem,
+                    )
+                    print(json.dumps({"wall_report": wall_res}, ensure_ascii=False))
+                except Exception as error:
+                    parser.exit(1, f"Release succeeded, but wall report submission failed: {error}\n")
             return
     try:
         git_dir = Path(command("git", "rev-parse", "--absolute-git-dir"))
@@ -692,6 +837,24 @@ def main():
                     "Pending assignment returned to the desk."
                     if released else "Cleared local pending claim (no active lease on desk)."
                 )
+                if wall_payload is not None:
+                    pending_gap = pending.get("gap") if isinstance(pending, dict) else None
+                    if not isinstance(pending_gap, str) or not GAP_ID.fullmatch(pending_gap):
+                        parser.exit(1, "Release succeeded, but wall report could not be submitted: pending claim has no task ID.\n")
+                    try:
+                        wall_res = report_task_wall(
+                            pending_gap,
+                            category=wall_payload["category"],
+                            route=wall_payload["attempted_route"],
+                            blocker=wall_payload["exact_blocker"],
+                            evidence=wall_payload["evidence"],
+                            evidence_url=wall_payload.get("evidence_url", ""),
+                            repo_sha=wall_payload.get("repo_sha", ""),
+                            problem=pending.get("problem", "goldbach"),
+                        )
+                        print(json.dumps({"wall_report": wall_res}, ensure_ascii=False))
+                    except Exception as error:
+                        parser.exit(1, f"Release succeeded, but wall report submission failed: {error}\n")
                 return
         parser.error("no lease in this checkout; run claim first (or `release --recover` to reclaim a lost checkout)")
     if state is None:
@@ -726,6 +889,24 @@ def main():
         print("Lease renewed.", lease.get("expires_at", ""))
     elif args.action == "release":
         release_checkout_lease(path, state, args.reason)
+        if wall_payload is not None:
+            gap_id = state.get("gap", {}).get("id") if isinstance(state.get("gap"), dict) else None
+            if not gap_id:
+                parser.exit(1, "Release succeeded, but wall report could not be submitted: lease has no task ID.\n")
+            try:
+                wall_res = report_task_wall(
+                    gap_id,
+                    category=wall_payload["category"],
+                    route=wall_payload["attempted_route"],
+                    blocker=wall_payload["exact_blocker"],
+                    evidence=wall_payload["evidence"],
+                    evidence_url=wall_payload.get("evidence_url", ""),
+                    repo_sha=wall_payload.get("repo_sha", ""),
+                    problem=state.get("problem", "goldbach"),
+                )
+                print(json.dumps({"wall_report": wall_res}, ensure_ascii=False))
+            except Exception as error:
+                parser.exit(1, f"Release succeeded, but wall report submission failed: {error}\n")
     else:
         if args.pr is not None and args.pr < 1:
             parser.error("PR number must be positive")
