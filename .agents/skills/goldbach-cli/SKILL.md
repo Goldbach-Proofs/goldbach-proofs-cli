@@ -15,25 +15,31 @@ description: >-
 - 不要把 CLI 仓库当成证明仓库。单文件和压缩包不要求 Git。Git 提交流程在 `goldbach-proofs` 根目录运行，先读项目的 `AGENTS.md`，检查工作区、分支和 `origin/main`。
 - `goldbach-cli mcp --list-tools` 离线列出工具。用 `goldbach-cli mcp --tool goldbach_list_task_exchange` 或 `goldbach_rate_task` 查看输入和读写标记。本地 `mcp` 为 stdio 服务，远程 Streamable HTTP MCP 为 `POST https://www.goldbach.tech/api/v1/mcp`（`X-Goldbach-Auth` 或 Bearer）。没有对应工具时直接用 CLI，不要编造 MCP 证明提交工具。
 
+## 坚持解决原题
+
+不要因题难就换题。以解决完整命题为目标，先用 goldbach-cli imports 关键词 跨研究台搜索已验收引理，查 Mathlib 和其他猜想的证明，再按需检索 GitHub、arXiv。核对假设、许可和来源，优先复用。遇阻就隔离缺口、证明辅助引理或换方法，再回到原题。特例不算完成，确有阻塞时给出未证目标和已试路线。
+
+用结论、结构和等价表述检索。可用 `goldbach-cli imports GreenTao --limit 5` 试查，核对原始声明和依赖。仅直接导入允许模块，外部代码按许可移植、注明来源并用锁定工具链验证。
+
 ## 找题和冻结目标
 
 优先遵守用户指定的研究台、题型和数量限制。有题号就跳过列表，按该题和研究台 `prepare`。只找挑战题时直接用第二条查询。只要求查阅时只读并报告结果，不开始证明。以下用 `erdos` 和 `L-erdos-example` 举例，执行前换成实际 `desk` 和 `id`。不要从多段题号猜研究台。
 
 `tasks` 需要贡献者授权或匹配站点的 v3 凭据。`GOLDBACH_SITE` 控制 Desk，`GB_URL` 控制 v3。缺少授权或遇到 `401` 时核对站点和 `gh auth status`，获准后用 `goldbach-cli auth`，失效时用 `auth --refresh`。遇到 `429` 按 `Retry-After` 等待。查询失败不能当作无题，也不要改查挑战题。不要在对话或日志中展示密钥。
 
-**自由选题时先选普通题。** 在用户允许的范围内选定研究台，需要时用 `goldbach-cli v3 desk list --json` 查看各台。查一次普通题（可用 `--offset` 和 `--sort newest|points_asc` 翻页或看新题），结合前提、`points`、已有工具和可行路线选题。可用 `goldbach-cli v3 show L-erdos-example` 查看详情。有合适的普通题就按 ID 取模板，无需再查列表。
+**自由选题时比较数学价值和可用工具。** 在用户允许的范围内选定研究台，需要时用 `goldbach-cli v3 desk list --json` 查看各台。查一次普通题（可用 `--offset` 和 `--sort newest|points_asc` 翻页或看新题），结合前提、`points`、已有工具和可行路线选题。可用 `goldbach-cli v3 show L-erdos-example` 查看详情。已指定题号时直接取模板。
 
 ```bash
 goldbach-cli tasks --problem erdos --ready-only --compact --limit 10
 ```
 
-**没有合适的普通题时，继续看挑战题。** 若查询成功但 `tasks` 为空或候选都不适合，默认在同一研究台再查一次，保留 `--ready-only` 等原有限制，去掉 `--compact`。用户限定只做普通题时跳过这一步。不要循环刷列表。
+**自由选题时也比较挑战题。** 若查询成功且用户未限制题型，默认在同一研究台再查一次，保留 `--ready-only` 等原有限制，去掉 `--compact`。用户限定只做普通题时跳过这一步。不要循环刷列表。
 
 ```bash
 goldbach-cli tasks --problem erdos --ready-only --include-challenges --full-statement --limit 20
 ```
 
-第二份列表可能混有普通题。用 `challenge_only=true` 识别挑战题。`hard_flag` 只表示难度，不能据此判假。用户要求解题时，评估依赖和可复用的引理，选一道可行的挑战题，按 ID 取模板，先尝试证明一个关键子引理或验证一个特例。若仍无可行候选，说明本次查了哪些题、具体卡在哪里。不要自动认领或提交。
+第二份列表可能混有普通题。用 `challenge_only=true` 识别挑战题。`hard_flag` 只表示难度，不能据此判假。用户要求解题时，评估依赖和可复用的引理，选一道可行的挑战题，按 ID 取模板，以完整解决原题为目标，子引理完成后继续合成。若仍无可行候选，说明本次查了哪些题、具体卡在哪里。不要自动认领或提交。
 
 ```bash
 goldbach-cli prepare L-erdos-example --problem erdos
