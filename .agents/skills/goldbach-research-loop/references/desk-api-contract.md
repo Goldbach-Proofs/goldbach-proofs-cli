@@ -16,7 +16,7 @@
 
 ## 分页和查重
 
-- `desk_api.py tasks --status all --desk erdos --out erdos.json` 在当前进程指定的台上遍历所有可见状态。省略 `--desk` 遍历当前可见台。`--limit` 是每页大小。完整题面每页最多 50，只有显式 `--summary` 才允许每页 200。摘要省略冻结陈述和挑战标志，不能用来做语义查重或验收分流。
+- `desk_api.py tasks --status all --desk erdos --out erdos.json` 在当前进程指定的台上遍历所有可见状态。省略 `--desk` 遍历当前可见台。`--limit` 是每页大小。完整题面每页最多 50，只有显式 `--summary` 才允许每页 200。摘要省略冻结陈述，旧服务可能还缺少挑战标志。验收分流与语义查重都用完整详情。
 - 脚本按实际收到的条目数推进 `offset`。标准输出为按 ID 索引的 JSON，对应的标准错误为覆盖报告。核查进程退出码、`complete`、`api_total`、`collected`、`shortfalls` 和筛选条件。指定 `--out` 时只在读取完整后创建新文件。
 - `status` 可取 `open`、`proved`、`refuted`、`closed` 或 `all`。状态以该字段为准。`proved` 在简表中可表示 `manifest` 下标集合，不能在不同响应间直接套用。判断反例须读 `refutation` 和实际证明。
 - 历史版本、封存或保留数据可能不在当前查询中。不要把可见全量当成全历史。传给 `collision_check.py` 的语料应由完整详情组成。查重还需人工检查同义表达、近邻强弱关系以及可复用成果。

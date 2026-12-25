@@ -133,9 +133,10 @@ class Client:
 
     def request(self, path, body=None):
         is_task, preview = release_gate.request_path(path)
+        plan = None
         if body is not None and is_task:
             try:
-                release_gate.enforce(body, self.base, not preview)
+                plan = release_gate.enforce(body, self.base, not preview)
             except ValueError as err:
                 raise PublishError(str(err)) from err
         headers = {"Accept": "application/json", "Accept-Encoding": "gzip", "User-Agent": "goldbach-research-loop/1"}
@@ -146,6 +147,13 @@ class Client:
             data = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(self.base + "/api/v1/" + path, data=data, headers=headers)
+        if plan:
+            if not self.token:
+                raise PublishError("Missing publish token")
+            try:
+                plan.before_send(self.opener.open)
+            except ValueError as err:
+                raise PublishError(str(err)) from err
         try:
             response = self.opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as err:

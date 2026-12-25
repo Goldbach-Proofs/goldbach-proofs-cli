@@ -67,9 +67,9 @@ class Release(unittest.TestCase):
         checks["lean"]["evidence"] = [self.ref(self.note), self.ref(log), self.ref(stub)]
         checks["lean"]["lean"]["stub_sha256"] = digest
 
-    def fixture(self, role="lemma", desk="mols-ten", deps=()):
+    def fixture(self, role="lemma", desk="mols-ten", deps=(), suffix="synthetic"):
         module = "Conjectures." + ("MolsTen" if desk == "mols-ten" else "Goldbach") + ".Synthetic"
-        t = {"id": f"L-{desk}-synthetic", "desk": desk, "route_id": desk + "-test",
+        t = {"id": f"L-{desk}-{suffix}", "desk": desk, "route_id": desk + "-test",
              "module": module, "file": "lean/" + module.replace(".", "/") + ".lean",
              "statement": "by\n  exact True", "role": role, "points_base": 82 if role == "target" else 19,
              "program": "synthetic", "source": "https://offline.invalid/paper", "depends_on": list(deps), "imports": [],
@@ -109,8 +109,21 @@ class Release(unittest.TestCase):
         gs["authorization"]["authorization"] = {"actions": ["preview", "commit"], "reference": "offline"}
         if role == "target":
             gs["track_b_routing"]["routing"] = dict(desk=desk, cohort="dynamic",
-                contract_revision="synthetic-only", ordinary_recommendation_excluded="PASS",
+                contract_revision="b" * 40, ordinary_recommendation_excluded="PASS",
                 ordinary_claim_excluded="PASS", dynamic_creation_supported="PASS", research_opt_in="PASS")
+            source, signoff = self.root / "contract.json", self.root / "reviewer.txt"
+            write(source, dict(base=BASE, desk=desk, cohort="dynamic", contract_revision="b" * 40,
+                               routing_checks=dict.fromkeys(gate.ROUTING_CHECKS, "PASS")))
+            visible = self.root / "positive.json"
+            prior = f"L-{desk}-prior"
+            write(visible, dict(desk=desk, observed_utc=AT, observation="VISIBLE_CHALLENGES",
+                    visible_challenge_ids=[prior], open_dynamic_targets=[prior], visible_task_sha256="d" * 64,
+                    claim_checked=False, track_b_routing="UNKNOWN", public_challenge_metadata_ok=True,
+                    missing_flag_count=0, coverage=dict(complete=True, summary=False, desk=desk,
+                        status_filter="all", query=None, collected=1, api_total=1, shortfalls=[])))
+            signoff.write_text(f"SyntheticReviewer {desk} {self.ref(source)['sha256']} {self.ref(visible)['sha256']}",
+                               encoding="utf-8")
+            gs["track_b_routing"]["evidence"] = [self.ref(source), self.ref(visible), self.ref(signoff)]
         receipt = {"dry_run": True, "validated": 1, "tasks": [
             {**t, "statement_sha256": rec["statement_sha256"]}]}
         receipt_path = self.root / "preview.json"
