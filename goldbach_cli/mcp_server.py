@@ -447,6 +447,7 @@ TOOLS: list[dict[str, Any]] = [
                             "depends_on": {"type": "array", "items": {"type": "string"}},
                             "imports": {"type": "array", "items": {"type": "string"}},
                             "role": {"type": "string", "enum": ["lemma", "target", "conditional", "endpoint"]},
+                            "challenge_only": {"type": "boolean"},
                             "visibility": {"type": "string", "enum": ["public", "reserve"]},
                             "points_base": {
                                 "type": "integer",
@@ -498,6 +499,7 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "source": {"type": "string"},
                 "role": {"type": "string", "enum": ["lemma", "target", "conditional", "endpoint"]},
+                "challenge_only": {"type": "boolean"},
                 "imports": {"type": "array", "items": {"type": "string"}},
                 "depends_on": {"type": "array", "items": {"type": "string"}},
             },

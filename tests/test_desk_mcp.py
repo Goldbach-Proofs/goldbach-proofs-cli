@@ -337,6 +337,66 @@ class PublicationParityTests(unittest.TestCase):
             if not success:
                 self.assertEqual(result["error"], "invalid_receipt")
 
+    def test_challenge_inline_and_file_cannot_silently_override_each_other(self):
+        self.client.request.return_value = {"ok": True, "dry_run": True, "validated": 1}
+        with patch.object(v3_control, "build_client", return_value=self.client), redirect_stdout(io.StringIO()):
+            inline = ["task", "add", "--desk", "collatz-lab", "--id", self.ident, "--statement", "True",
+                      "--dry-run"]
+            v3_control.main(inline + ["--role", "target", "--challenge-only"])
+            body = self.client.request.call_args.kwargs["json_body"]
+            self.assertIs(body["challenge_only"], True)
+            self.assertEqual(body["role"], "target")
+            v3_control.main(inline)
+            self.assertNotIn("challenge_only", self.client.request.call_args.kwargs["json_body"])
+            with self.assertRaisesRegex(SystemExit, "--file"):
+                v3_control.main(["task", "add", "--file", "tasks.json", "--challenge-only"])
+
+    def test_challenge_update_is_explicit_and_independent_of_role(self):
+        with patch.object(v3_control, "build_client", return_value=self.client), redirect_stdout(io.StringIO()):
+            for flag, enabled in (("--challenge-only", True), ("--no-challenge-only", False)):
+                self.client.request.return_value = {"id": self.ident, "challenge_only": enabled}
+                v3_control.main(["task", "update", self.ident, flag])
+                self.client.request.assert_called_with("PATCH", self.path, json_body={"challenge_only": enabled})
+                self.assertIs(self.client.request.call_args.kwargs["json_body"]["challenge_only"], enabled)
+            v3_control.main(["task", "update", self.ident, "--role", "target"])
+            self.client.request.assert_called_with("PATCH", self.path, json_body={"role": "target"})
+
+    def test_challenge_mcp_boolean_only_on_both_write_paths(self):
+        for value in (True, False, 0, 1, "false", None):
+            for tool, args, response in (
+                ("goldbach_publish_tasks",
+                 {"desk": "collatz-lab", "tasks": [{**self.task, "challenge_only": value}], "dry_run": True},
+                 {"ok": True, "dry_run": True, "validated": 1}),
+                ("goldbach_update_task", {"task_id": self.ident, "challenge_only": value},
+                 {"id": self.ident, "challenge_only": value}),
+            ):
+                with self.subTest(tool=tool, value=value):
+                    self.client.request.reset_mock()
+                    self.client.request.return_value = response
+                    error, result = self.server.call_tool(tool, args)
+                    if type(value) is not bool:
+                        self.assertTrue(error)
+                        self.assertIn("challenge_only", result["message"])
+                        self.client.request.assert_not_called()
+                    else:
+                        self.assertFalse(error, result)
+                        body = self.client.request.call_args.kwargs["json_body"]
+                        item = body["tasks"][0] if tool == "goldbach_publish_tasks" else body
+                        self.assertIs(item["challenge_only"], value)
+
+    def test_challenge_file_checks_metadata_before_sending(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(v3_control, "build_client", return_value=self.client):
+            path = Path(tmp) / "batch.json"
+            for fields in ({"challenge_only": "true"}, {"challenge_only": 0}, {"challenge_only": None},
+                           {"metadata": {"challenge_only": 1}},
+                           {"challenge_only": False, "metadata": {"challenge_only": True}}):
+                path.write_text(json.dumps({"desk": "collatz-lab", "tasks": [{**self.task, **fields}]}))
+                with self.subTest(fields=fields), redirect_stderr(io.StringIO()) as err:
+                    with self.assertRaises(SystemExit):
+                        v3_control.main(["task", "add", "--file", str(path), "--dry-run"])
+                    self.assertIn("challenge_only", err.getvalue())
+                    self.client.request.assert_not_called()
+
     def test_cli_and_mcp_preserve_omitted_language_with_one_read(self):
         current = {"id": self.ident, "brief": {"zh": "旧", "en": "old"},
                    "plain_statement": {"zh": "命题", "en": "previous"}}
