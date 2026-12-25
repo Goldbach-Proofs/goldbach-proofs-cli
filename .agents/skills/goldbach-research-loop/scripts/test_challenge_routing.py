@@ -333,17 +333,32 @@ class ReleasePath(CommandCase):
         with self.assertRaisesRegex(ValueError, "track_b_routing"):
             gate.enforce(self.batch, samples.BASE, False)
 
-    def test_legacy_short_reference_requires_exact_filename_desk_revision_and_bound_bytes(self):
+    def test_archived_manual_review_without_same_desk_observation_cannot_send(self):
         check = self.gates["track_b_routing"]
         source, report = self.release.root / "contract.json", self.release.root / "reviewer.txt"
         sha = self.release.ref(source)["sha256"]
-        ref = f"SyntheticReviewer collatz contract.json {sha[:8]}... synthetic-only"
-        for text in (ref.replace("contract.json", "wrong.json"), ref.replace("synthetic-only", "old"), ref):
-            report.write_text(text, encoding="utf-8")
-            check["evidence"] = [self.release.ref(source), self.release.ref(report)]
-            self.release.save(self.review, self.batch)
-            if text == ref:
-                gate.enforce(self.batch, samples.BASE, True)
-            else:
+        report.write_text(f"SyntheticReviewer collatz {sha}", encoding="utf-8")
+        check["evidence"] = [self.release.ref(source), self.release.ref(report)]
+        self.release.save(self.review, self.batch)
+        self.assertEqual(gate.issues(self.batch, samples.BASE, True, now=samples.NOW,
+                                     all_desks=True, historical=True), {})
+        self.assertIn("track_b_routing", str(gate.issues(self.batch, samples.BASE, True, all_desks=True)))
+        client = samples.publisher.Client(samples.BASE, token="fixture")
+        with patch("urllib.request.urlopen", side_effect=AssertionError("unexpected HTTP")), \
+                patch.object(client.opener, "open", side_effect=AssertionError("unexpected HTTP")):
+            for preview in (True, False):
                 with self.assertRaisesRegex(ValueError, "track_b_routing"):
-                    gate.enforce(self.batch, samples.BASE, True)
+                    gate.enforce(self.batch, samples.BASE, not preview)
+                code, error = desk_api.call("POST", "/api/v1/tasks", self.batch, dry_run=preview, tok="fixture")
+                self.assertEqual(code, -1)
+                self.assertIn("track_b_routing", error)
+                with self.assertRaisesRegex(samples.publisher.PublishError, "track_b_routing"):
+                    client.request("tasks?dry_run=1" if preview else "tasks", self.batch)
+
+    def test_established_manual_review_still_rechecks_deployment(self):
+        client = samples.publisher.Client(samples.BASE, token="fixture")
+        wrong = samples.Response(json.dumps({"status": "ok", "site_revision": "a" * 40}).encode())
+        with patch.object(client.opener, "open", return_value=wrong) as send:
+            with self.assertRaisesRegex(samples.publisher.PublishError, "deployment"):
+                client.request("tasks", self.batch)
+            self.assertEqual(send.call_args.args[0].get_method(), "GET")

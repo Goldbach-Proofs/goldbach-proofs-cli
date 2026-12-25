@@ -109,13 +109,21 @@ class Release(unittest.TestCase):
         gs["authorization"]["authorization"] = {"actions": ["preview", "commit"], "reference": "offline"}
         if role == "target":
             gs["track_b_routing"]["routing"] = dict(desk=desk, cohort="dynamic",
-                contract_revision="synthetic-only", ordinary_recommendation_excluded="PASS",
+                contract_revision="b" * 40, ordinary_recommendation_excluded="PASS",
                 ordinary_claim_excluded="PASS", dynamic_creation_supported="PASS", research_opt_in="PASS")
             source, signoff = self.root / "contract.json", self.root / "reviewer.txt"
-            write(source, dict(base=BASE, desk=desk, cohort="dynamic", contract_revision="synthetic-only",
+            write(source, dict(base=BASE, desk=desk, cohort="dynamic", contract_revision="b" * 40,
                                routing_checks=dict.fromkeys(gate.ROUTING_CHECKS, "PASS")))
-            signoff.write_text(f"SyntheticReviewer {desk} {self.ref(source)['sha256']}", encoding="utf-8")
-            gs["track_b_routing"]["evidence"] = [self.ref(source), self.ref(signoff)]
+            visible = self.root / "positive.json"
+            prior = f"L-{desk}-prior"
+            write(visible, dict(desk=desk, observed_utc=AT, observation="VISIBLE_CHALLENGES",
+                    visible_challenge_ids=[prior], open_dynamic_targets=[prior], visible_task_sha256="d" * 64,
+                    claim_checked=False, track_b_routing="UNKNOWN", public_challenge_metadata_ok=True,
+                    missing_flag_count=0, coverage=dict(complete=True, summary=False, desk=desk,
+                        status_filter="all", query=None, collected=1, api_total=1, shortfalls=[])))
+            signoff.write_text(f"SyntheticReviewer {desk} {self.ref(source)['sha256']} {self.ref(visible)['sha256']}",
+                               encoding="utf-8")
+            gs["track_b_routing"]["evidence"] = [self.ref(source), self.ref(visible), self.ref(signoff)]
         receipt = {"dry_run": True, "validated": 1, "tasks": [
             {**t, "statement_sha256": rec["statement_sha256"]}]}
         receipt_path = self.root / "preview.json"

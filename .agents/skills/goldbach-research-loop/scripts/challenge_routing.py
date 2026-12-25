@@ -193,21 +193,18 @@ def guard_batch(body, base, review):
     rows = [r for r in gate.split(body)[1] if r.get("role") == "target"]
     if not rows:
         return
-    observations = set()
-    modes = set()
+    bindings = set()
     for row in rows:
         check = review["tasks"][row["id"]]["gates"]["track_b_routing"]
-        modes.add(check["routing"].get("mode"))
-        observations.add(check["evidence"][0]["sha256"])
+        routing = check["routing"]
+        bindings.add((row["desk"], routing.get("mode"), routing["contract_revision"], check["evidence"][0]["sha256"]))
         require(not pending_file(base, row["desk"]).exists(), "readback pending: run routing --verify on original batch")
-    if modes == {None}:
-        return
-    require(len(modes) == len(observations) == 1, "all targets in this batch need the same observation")
-    first = "first" in modes
-    path = pending_file(base, rows[0]["desk"])
-    if first:
+    require(len(bindings) == 1, "all targets in this batch need the same desk, deployment and observation")
+    desk, mode, revision, _ = bindings.pop()
+    path = pending_file(base, desk)
+    if mode == "first":
         require(not path.with_suffix(".verified").exists(), "first batch already verified, use its readback")
-    return SendPlan(base, check["routing"]["contract_revision"], path, first, gate.digest(body))
+    return SendPlan(base, revision, path, mode == "first", gate.digest(body))
 
 
 def acknowledge(proof):
@@ -218,14 +215,15 @@ def acknowledge(proof):
         path.replace(path.with_suffix(".verified"))
 
 
-def check_manual_review(check, content, base, desk, authors):
-    """Keep established v3.4 reports that independently cite the attached evidence by hash."""
+def check_manual_review(check, content, base, desk, authors, now):
+    """An established desk may retain a fresh, independently reviewed positive control."""
     reviewer = check["reviewer"]
     require(reviewer.strip().casefold().lstrip("@") not in {a.strip().casefold().lstrip("@") for a in authors},
             "routing reviewer must be independent of the authors")
-    sources, observations = {}, set()
+    sources, observations = set(), set()
     revision = check["routing"]["contract_revision"]
-    for item, raw in zip(check["evidence"], content):
+    require(re.fullmatch("[a-f0-9]{40}", revision), "need full deployment revision or use --first/--verify")
+    for raw in content:
         try:
             doc = json.loads(raw, object_pairs_hook=gate.unique)
         except (UnicodeError, ValueError):
@@ -234,29 +232,27 @@ def check_manual_review(check, content, base, desk, authors):
             continue
         require(doc.get("schema") != "challenge-routing-v1", "use --routing and --approval")
         if doc.get("track_b_routing") == "UNKNOWN":
-            check_coverage(doc, desk)
+            coverage = check_coverage(doc, desk)
+            observed = gate.time_at(doc.get("observed_utc"))
+            ids = doc.get("open_dynamic_targets")
             require(doc.get("desk") == desk and doc.get("observation") == "VISIBLE_CHALLENGES"
-                    and doc.get("visible_challenge_ids") and doc.get("public_challenge_metadata_ok", True) is True,
+                    and observed <= gate.time_at(check["checked_at"]) <= now <= observed + gate.LIMIT
+                    and valid_hash(doc.get("visible_task_sha256")) and doc.get("claim_checked") is False
+                    and doc.get("public_challenge_metadata_ok") is True
+                    and isinstance(ids, list) and ids and all(gate.present(tid) for tid in ids)
+                    and set(ids) <= set(doc.get("visible_challenge_ids", []))
+                    and coverage["collected"] >= len(ids),
                     "no positive control, use routing --first")
             observations.add(gate.raw_hash(raw))
         checks = doc.get("routing_checks")
-        same_desk = doc.get("desk") == desk
         if (isinstance(checks, dict) and doc.get("base") == base and doc.get("cohort") == "dynamic"
-                and doc.get("contract_revision") == revision
-                and (same_desk or (doc.get("same_cohort_dynamic_parity") and doc.get("live_dynamic_positive_control")))
+                and doc.get("contract_revision") == revision and doc.get("desk") == desk
                 and all(str(checks.get(k)).split(" ", 1)[0] == "PASS" for k in gate.ROUTING_CHECKS)):
-            sources[gate.raw_hash(raw)] = Path(item["path"]).name if same_desk else None
-
-    def cites(report, sha, filename):
-        # checked_file has already verified the full digest of every attachment.
-        # Older same-desk reports sometimes cite the file, revision and abbreviated SHA.
-        return sha.encode() in report or (filename and filename.encode() in report and revision.encode() in report
-                                          and (sha[:8] + "...").encode() in report)
-
-    require(sources and any(reviewer.encode() in raw and desk.encode() in raw
-                            and all(h.encode() in raw for h in observations)
-                            and all(cites(raw, h, name) for h, name in sources.items()) for raw in content),
-            "need a reviewer report citing deployment and observation hashes, or use --routing and --approval")
+            sources.add(gate.raw_hash(raw))
+    require(sources and observations and any(
+        reviewer.encode() in raw and desk.encode() in raw
+        and all(h.encode() in raw for h in sources | observations) for raw in content),
+        "need a reviewer report citing deployment and same-desk observations, or use routing --first/--verify")
 
 
 def check_readback(receipt, desk, ids):

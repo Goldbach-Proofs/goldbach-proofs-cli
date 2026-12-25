@@ -255,7 +255,7 @@ def verify_preview(check, evidence, body):
     raise ValueError("no accepted exact preview receipt: " + reason)
 
 
-def check_one(body, base, task, record, root, commit, now):
+def check_one(body, base, task, record, root, commit, now, *, preparing=True):
     desk, _ = split(body)
     mols = is_mols(task, desk)
     if (not badge(task, "desk", "id", "statement", "route_id", "module", "file", "program", "source")
@@ -376,8 +376,8 @@ def check_one(body, base, task, record, root, commit, now):
                         or not badge(routing, "contract_revision")
                         or any(routing.get(k) != "PASS" for k in ROUTING_CHECKS)):
                     raise ValueError("same-desk dynamic research pool behavior not proved")
-                else:
-                    check_manual_review(check, content, base.rstrip("/"), task["desk"], authors)
+                elif preparing:
+                    check_manual_review(check, content, base.rstrip("/"), task["desk"], authors, now)
             if name == "authorization":
                 authorization = check.get("authorization")
                 action = "commit" if commit else "preview"
@@ -394,18 +394,25 @@ def check_one(body, base, task, record, root, commit, now):
     return errors
 
 
-def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, on_commit=None):
-    """Legacy MOLS-only diagnostics by default. CLI and both clients check every row."""
+def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, historical=False):
+    """Only offline replay at a supplied timestamp can request v3.4 diagnostics."""
+    if historical and now is None:
+        raise ValueError("historical review requires the original reference time")
+    return _review(body, base, commit, review_path, now, all_desks=all_desks, preparing=not historical)[0]
+
+
+def _review(body, base, commit, review_path, now=None, *, all_desks=True, preparing=True):
+    """Both command-line release checks and HTTP clients use the same active review."""
     desk, tasks = split(body)
     targets = tasks if all_desks else [t for t in tasks if is_mols(t, desk)]
     if not targets:
-        return {}
+        return {}, None
     if isinstance(body, dict) and "tasks" in body and set(body) - {"desk", "tasks"}:
-        return {str(t.get("id")): ["unreviewed task-envelope fields"] for t in targets}
+        return {str(t.get("id")): ["unreviewed task-envelope fields"] for t in targets}, None
     now = now or datetime.now(timezone.utc)
     location = review_path if review_path is not None else os.environ.get("GOLDBACH_RELEASE_REVIEW")
     if not location:
-        return {str(t.get("id")): ["GOLDBACH_RELEASE_REVIEW is required"] for t in targets}
+        return {str(t.get("id")): ["GOLDBACH_RELEASE_REVIEW is required"] for t in targets}, None
     path = Path(location)
     try:
         doc = load(path)
@@ -414,15 +421,16 @@ def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, o
                 or doc.get("base") != base.rstrip("/") or not isinstance(doc.get("tasks"), dict)):
             raise ValueError("wrong release schema/site; requires exact target host")
     except (OSError, ValueError) as e:
-        return {str(t.get("id")): [str(e)] for t in targets}
+        return {str(t.get("id")): [str(e)] for t in targets}, None
     result = {}
+    plan = None
     ids = [t.get("id") for t in tasks]
     for t in targets:
         key = str(t.get("id"))
         try:
             if ids.count(t.get("id")) != 1:
                 raise ValueError("duplicate candidate id")
-            errors = check_one(body, base, t, doc["tasks"].get(key), path.parent, commit, now)
+            errors = check_one(body, base, t, doc["tasks"].get(key), path.parent, commit, now, preparing=preparing)
         except (ValueError, TypeError, KeyError) as e:
             errors = [str(e)]
         if errors:
@@ -430,23 +438,20 @@ def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, o
     if all_desks and not result:
         try:
             validate_dependencies(tasks)
-            if any(t.get("role") == "target" for t in tasks):
+            if preparing and any(t.get("role") == "target" for t in tasks):
                 from challenge_routing import guard_batch
                 plan = guard_batch(body, base, doc)
-                if commit and plan and on_commit:
-                    on_commit(plan)
         except (OSError, ValueError) as exc:
             result["batch"] = [str(exc)]
-    return result
+    return result, plan if commit else None
 
 
 def enforce(body, base, commit, review_path=None):
     """Return an optional deployment check for the caller to run just before sending."""
-    plans = []
-    bad = issues(body, base, commit, review_path, all_desks=True, on_commit=plans.append)
+    bad, plan = _review(body, base, commit, review_path)
     if bad:
         raise ValueError("Release blocked (no task request sent): " + json.dumps(bad, ensure_ascii=False))
-    return plans[0] if plans else None
+    return plan
 
 
 ROUTING_CHECKS = ("research_opt_in", "ordinary_recommendation_excluded",
