@@ -1,0 +1,5 @@
+include goldbach_cli.py gb_cli.py README.zh-CN.md
+recursive-include docs *.md
+recursive-include .agents/skills *.md *.json *.py
+include evals/behavior_eval.py evals/check_install.py
+include tests/test_user_journeys.py

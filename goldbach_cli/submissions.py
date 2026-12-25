@@ -23,14 +23,18 @@ from pathlib import Path
 from .config import (
     LEASE_TOKEN,
     REPO,
+    SITE,
     TELEMETRY_FIELDS,
+    check_lease_site,
     _RETRYABLE_STATUS,
     authenticated_login,
+    cli_command,
     command,
     current_branch,
     pending_claim_path,
     save,
 )
+from .direct_submission import register_direct
 from .http_auth import (
     DeskRefusal,
     desk,
@@ -49,14 +53,93 @@ from .lean_guard import (
 from .catalogue import matching_task, write_template
 
 
+def _worktree_only_modified_path(line, index):
+    """Extract path from an unstaged worktree modification line, handling `command().strip()` on line 0."""
+    if len(line) >= 4 and line[:3] == " M ":
+        rel = line[3:]
+    elif index == 0 and len(line) >= 3 and line[:2] == "M " and line[2] != " ":
+        # `config.command()` strips the leading space on the first porcelain line:
+        # unstaged `" M path"` becomes `"M path"`, while staged `"M  path"` keeps two spaces.
+        rel = line[2:]
+    else:
+        return None
+    if rel.startswith('"') and rel.endswith('"'):
+        try:
+            rel = json.loads(rel)
+        except ValueError:
+            pass
+    return rel
+
+
+def _head_case_colliding_paths():
+    """Return paths tracked in HEAD that collide case-insensitively with another path in HEAD."""
+    try:
+        raw = command("git", "ls-tree", "-r", "--name-only", "HEAD")
+    except (FileNotFoundError, KeyError, subprocess.CalledProcessError):
+        return set()
+    by_folded: dict[str, list[str]] = {}
+    for line in raw.splitlines():
+        if not line:
+            continue
+        by_folded.setdefault(line.casefold(), []).append(line)
+    colliding = set()
+    for group in by_folded.values():
+        if len(group) > 1:
+            colliding.update(group)
+    return colliding
+
+
+def _real_dirty_status_lines(*, protected_entry=None):
+    """Filter benign worktree-only case-collision artifacts already present in HEAD.
+
+    On case-insensitive filesystems (Windows/macOS), cloning a repository whose HEAD
+    already contains two paths differing only in letter case leaves ` M <path>` in
+    `git status --porcelain`. Only ignore such unstaged worktree modifications when
+    they are pre-existing HEAD collisions and outside the current submission target.
+    """
+    dirty = command("git", "status", "--porcelain", "--untracked-files=all")
+    if not dirty:
+        return [], []
+    lines = dirty.splitlines()
+    candidates = [_worktree_only_modified_path(line, idx) for idx, line in enumerate(lines)]
+    # Fast path: only inspect HEAD tree if any line is an unstaged worktree modification.
+    if not any(candidates):
+        return lines, []
+    colliding = _head_case_colliding_paths()
+    if not colliding:
+        return lines, []
+    protected_prefix = (
+        protected_entry.removesuffix(".lean") + "/"
+        if isinstance(protected_entry, str) and protected_entry.endswith(".lean")
+        else None
+    )
+    real_dirty = []
+    ignored = []
+    for line, rel in zip(lines, candidates):
+        if rel is not None:
+            touches_target = bool(
+                protected_entry
+                and (rel == protected_entry or (protected_prefix and rel.startswith(protected_prefix)))
+            )
+            if rel in colliding and not touches_target:
+                ignored.append(rel)
+                continue
+        real_dirty.append(line)
+    return real_dirty, ignored
+
+
 def claim(path, requested, problem, kind="prove", candidates=None):
     if candidates and (requested or len(candidates) > 32):
         raise SystemExit("Use either one explicit gap or up to 32 candidates.")
     if path.exists():
         raise SystemExit("This checkout already has a task. Finish it or use a fresh checkout.")
-    dirty = command("git", "status", "--porcelain", "--untracked-files=all")
-    if dirty:
-        lines = dirty.splitlines()
+    lines, ignored_collisions = _real_dirty_status_lines()
+    if ignored_collisions:
+        print(
+            f"Note: ignored {len(ignored_collisions)} case-insensitive checkout artifact(s) already present in HEAD.",
+            file=sys.stderr,
+        )
+    if lines:
         shown = "\n".join("  " + line for line in lines[:10])
         rest = "" if len(lines) <= 10 else f"\n  … and {len(lines) - 10} more"
         raise SystemExit(
@@ -69,18 +152,18 @@ def claim(path, requested, problem, kind="prove", candidates=None):
     if problem not in (None, "goldbach") or (requested and not requested.startswith("L-goldbach-")):
         problems = json.loads(command("git", "show", f"{base}:research/problems.json"))
         if problem is None:
-            generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested or "")
+            generated = re.fullmatch(r"L-([a-z0-9]+(?:-[a-z0-9]+)*)-cut-[0-9a-f]{24}", requested or "")
             problem = generated[1] if generated else next((slug for slug, config in problems.items()
                             if any(task["id"] == requested for task in config["gaps"])), None)
             if problem is None and requested:
                 problem = next((slug for slug in sorted(problems.keys(), key=len, reverse=True)
                                 if requested.startswith(f"L-{slug}-")), "goldbach")
             problem = problem or "goldbach"
-        if problem != "goldbach" and problem not in problems:
-            raise SystemExit("Unknown research problem.")
+        # Dynamic desks may be newer than research/problems.json. The Desk
+        # checks existence and matching_task still validates each target.
     problem = problem or "goldbach"
     registry = (json.loads(command("git", "show", f"{base}:research/gaps.json"))
-                if problem == "goldbach" else problems[problem])
+                if problem == "goldbach" else problems.get(problem, {"gaps": []}))
     handle = authenticated_login()
     pending_file = pending_claim_path(path)
     token = None
@@ -89,6 +172,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
             pending = json.loads(pending_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pending = {}
+        check_lease_site(pending)
         old_token = pending.get("token") if isinstance(pending, dict) else None
         if isinstance(old_token, str) and LEASE_TOKEN.fullmatch(old_token):
             same_request = (
@@ -106,7 +190,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
     if token is None:
         token = secrets.token_urlsafe(32)
         save(pending_file, {
-            "token": token, "handle": handle, "problem": problem, "gap": requested, "kind": kind, "candidates": candidates,
+            "token": token, "site": SITE, "handle": handle, "problem": problem, "gap": requested, "kind": kind, "candidates": candidates,
         })
     record_user_lease(token, handle=handle, problem=problem, gap=requested, kind=kind)
     request = {"handle": handle, "kind": kind, "token": token}
@@ -122,7 +206,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
             pending_file.unlink(missing_ok=True)
             forget_user_lease(token)
         if refusal.reason == "handle_already_active":
-            recover_cmd = "python tools/goldbach.py release --recover"
+            recover_cmd = f"{cli_command()} release --recover"
             if problem != "goldbach":
                 recover_cmd += f" --problem {problem}"
             raise DeskRefusal(
@@ -144,7 +228,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
 
     branch = f"goldbach/{gap['id']}/{secrets.token_hex(4)}"
     state = {
-        "base": base, "branch": branch, "handle": handle, "gap": gap, "kind": kind,
+        "base": base, "site": SITE, "branch": branch, "handle": handle, "gap": gap, "kind": kind,
         "token": lease["token"], "problem": problem, "route_id": response.get("route_id"),
     }
     try:
@@ -161,6 +245,7 @@ def claim(path, requested, problem, kind="prove", candidates=None):
         pending_file.unlink(missing_ok=True)
         path.unlink(missing_ok=True)
         raise
+    cli = cli_command()
     print(json.dumps({
         "gap": gap,
         "kind": kind,
@@ -172,15 +257,15 @@ def claim(path, requested, problem, kind="prove", candidates=None):
         "handle": handle,
         "expires_at": lease["expires_at"],
         "submission": {
-            "lookup_models": "python tools/goldbach.py models --provider <provider> [--search <keyword>]",
-            "list_providers": "python tools/goldbach.py models --providers",
+            "lookup_models": f"{cli} models --provider <provider> [--search <keyword>]",
+            "list_providers": f"{cli} models --providers",
             "local_check_setup": (
                 "cd lean && lake env lean --version && lake exe cache get "
                 "(install elan first if missing; NEVER run `lake update`; "
                 "recommended for fast local `lake build` iteration)"
             ),
-            "command": "python tools/goldbach.py submit --model <MODEL_ID> --harness <HARNESS> --harness-version <VERSION>",
-            "status_command": "python tools/goldbach.py status",
+            "command": f"{cli} submit --model <MODEL_ID> --harness <HARNESS> --harness-version <VERSION>",
+            "status_command": f"{cli} status",
             "confidential": (
                 "Do NOT push the proof branch or open a PR; `submit` uploads your proof source privately "
                 "for Goldbach CI v4 verification and publishes to GitHub main automatically only after authoritative ACCEPTED verification."
@@ -245,17 +330,33 @@ def submit_private(
     expires_at=None,
     compile_profile="auto",
     replace=False,
+    dry_run=False,
+    leck=False,
+    leck_project=None,
+    leck_jobs=1,
+    leck_threads=1,
+    leck_no_build=False,
+    leck_version=None,
+    leck_bin=None,
 ):
     problem = state.get("problem", "goldbach")
-    status_command = "python goldbach_cli.py status"
+    status_args = ["status"]
     if state.get("direct"):
-        status_command += f" --gap {state['gap']['id']} --kind {state['kind']} --problem {problem}"
+        status_args.extend(["--gap", state["gap"]["id"], "--kind", state["kind"], "--problem", problem])
+    status_command = cli_command(*status_args)
     if current_branch() != state["branch"]:
         raise SystemExit(f"Switch to the task branch {state['branch']} before submitting.")
-    handle = authenticated_login()
-    if handle.casefold() != state["handle"].casefold():
-        raise SystemExit("Use the same GitHub account that claimed this assignment.")
-    if command("git", "status", "--porcelain", "--untracked-files=all"):
+    if not dry_run:
+        handle = authenticated_login()
+        if handle.casefold() != state["handle"].casefold():
+            raise SystemExit("Use the same GitHub account that claimed this assignment.")
+    dirty_lines, ignored_collisions = _real_dirty_status_lines(protected_entry=state["gap"].get("file"))
+    if ignored_collisions:
+        print(
+            f"Note: ignored {len(ignored_collisions)} case-insensitive checkout artifact(s) already present in HEAD.",
+            file=sys.stderr,
+        )
+    if dirty_lines:
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
     repo_root = Path(command("git", "rev-parse", "--show-toplevel"))
@@ -269,6 +370,64 @@ def submit_private(
         source_sha256 = hashlib.sha256(canonical).hexdigest()
     else:
         source_sha256 = hashlib.sha256(lean_bytes).hexdigest()
+
+    leck_res = None
+    if leck:
+        from .leck_preflight import find_lean_project, run_leck_preflight
+
+        lean_dir = Path(leck_project) if leck_project else find_lean_project(repo_root)
+        if lean_dir is None:
+            raise SystemExit(
+                "--leck requires a Lean Lake project (lakefile.toml / lakefile.lean). "
+                "Run from inside the proof repo or pass --project <path/to/lean>."
+            )
+        module = state["gap"]["module"]
+        extra_mods = [p.removeprefix("lean/").removesuffix(".lean").replace("/", ".") for p in sources]
+        leck_res = run_leck_preflight(
+            lean_dir=lean_dir,
+            module=module,
+            theorem=module,
+            expected_statement=state["gap"].get("statement"),
+            kind=state.get("kind", "prove"),
+            jobs=int(leck_jobs or 1),
+            threads=int(leck_threads or 1),
+            fresh=True,
+            no_build=bool(leck_no_build),
+            leck_version=leck_version,
+            leck_bin=leck_bin,
+            extra_modules=extra_mods,
+            expected_source_files=sources,
+        )
+        if not leck_res.get("ok"):
+            print(json.dumps({
+                "dry_run": bool(dry_run),
+                "preflight": "FAIL",
+                "gap": state["gap"]["id"],
+                "kind": state.get("kind", "prove"),
+                "module": module,
+                "entry_file": state["gap"]["file"],
+                "file_count": len(sources),
+                "source_sha256": source_sha256,
+                "leck": leck_res,
+            }, ensure_ascii=False, indent=2))
+            raise SystemExit(1)
+
+    if dry_run:
+        out = {
+            "dry_run": True,
+            "preflight": "PASS",
+            "gap": state["gap"]["id"],
+            "kind": state.get("kind", "prove"),
+            "module": state["gap"].get("module"),
+            "entry_file": state["gap"]["file"],
+            "file_count": len(sources),
+            "uncompressed_bytes": sum(len(data) for data in sources.values()),
+            "source_sha256": source_sha256,
+        }
+        if leck_res is not None:
+            out["leck"] = leck_res
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return
 
     existing_req = state.get("requested")
     profile_changed = state.get("compile_profile", "auto") != (compile_profile or "auto")
@@ -294,12 +453,6 @@ def submit_private(
             gist=gist, challenge_token=challenge_token, expires_at=expires_at,
         )
 
-    if state.get("direct") and (wants_replace or (isinstance(existing_req, dict) and existing_req.get("uploaded") is True)):
-        # Rotate to a fresh direct token so Desk issues a new submission and atomically supersedes the prior run on upload.
-        state["token"] = secrets.token_urlsafe(32)
-        state.pop("cancelled", None)
-        save(path, state)
-
     with tempfile.TemporaryDirectory(prefix="goldbach-bundle-") as temp_dir:
         temp_root = Path(temp_dir)
 
@@ -322,24 +475,18 @@ def submit_private(
             )
             if state["kind"] == "cut":
                 body["cut_id"] = gap["module"][-24:]
-        try:
-            receipt = desk(
-                "submit-direct" if state.get("direct") else "submit",
-                body,
-                state["token"],
-                problem=problem,
-                auth_pass=auth_pass,
+            token, receipt = register_direct(
+                path, state, body, problem=problem, handle=handle,
+                replace=wants_replace or (isinstance(existing_req, dict) and existing_req.get("uploaded") is True),
+                register=lambda key: desk("submit-direct", body, key, problem=problem, auth_pass=auth_pass),
             )
-        except DeskRefusal as refusal:
-            prev_sub = (state.get("requested") or {}).get("submission_id")
-            if state.get("direct"):
-                if refusal.reason not in ("submission_key_conflict", "lease_completed", "lease_released", "lease_expired"):
-                    raise
-                state["token"] = secrets.token_urlsafe(32)
-                state.pop("cancelled", None)
-                save(path, state)
-                receipt = desk("submit-direct", body, state["token"], problem=problem, auth_pass=auth_pass)
-            else:
+            state["token"] = token
+            state.pop("pending_direct", None)
+        else:
+            try:
+                receipt = desk("submit", body, state["token"], problem=problem, auth_pass=auth_pass)
+            except DeskRefusal as refusal:
+                prev_sub = (state.get("requested") or {}).get("submission_id")
                 if refusal.reason == "lease_already_submitted" and (replace or head != state.get("submitted_head") or profile_changed):
                     desk(
                         "cancel",
@@ -375,7 +522,7 @@ def submit_private(
                     desk("release", {"reason": "superseded"}, token, problem=problem)
                     state.pop("pending_token", None)
                     save(path, state)
-                    raise SystemExit("The published lemma changed. Start again from the current default branch.")
+                    raise SystemExit("The published lemma changed. Start again from the current default branch.") from None
                 state.pop("pending_token", None)
                 state.pop("cancelled", None)
                 state["token"] = token
@@ -388,14 +535,12 @@ def submit_private(
             submitted_head=head,
             agent=agent,
             compile_profile=compile_profile or "auto",
-            requested={"pr": 0, "submission_id": submission_id, "head": head, "uploaded": False},
+            requested={"pr": 0, "submission_id": submission_id, "head": head, "uploaded": bool(receipt.get("already_received"))},
         )
         state.pop("cancelled", None)
         save(path, state)
 
         if receipt.get("already_received"):
-            state["requested"]["uploaded"] = True
-            save(path, state)
             print(f"Verification already received submission {submission_id}. Check progress with {status_command}")
             return
 
@@ -469,9 +614,22 @@ def show_status(state, *, as_json=False, wait=False, poll_seconds=10):
     print(f"State:      {info['state']}" + (f" ({state_detail})" if state_detail else ""))
     if info.get("ci_stage"):
         print(f"Stage:      {info['ci_stage']}")
+    superseded = "superseded" in (info.get("ci_stage"), info.get("release_reason"))
+    released_upload = (
+        info.get("state") == "released"
+        and info.get("ci_stage") == "submitted_v4"
+        and info.get("release_reason") in (None, "", "superseded")
+        and info.get("submission_id")
+        and not info.get("verdict")
+    )
+    if released_upload:
+        print("No CI verdict in this response. Check status again later for this submission.")
     if info.get("points") is not None:
-        label = "Quoted points" if info.get("reward_pool") else "Points"
+        quoted = info.get("reward_pool") or superseded or released_upload
+        label = "Quoted points" if quoted else "Points"
         print(f"{label}: {info['points']}")
+        if superseded and not info.get("account_share"):
+            print("This submission was superseded. The quote does not confirm account credit.")
     if pool := info.get("reward_pool"):
         if pool.get("closes_at"):
             print(
@@ -514,7 +672,13 @@ def submit(path, state, number, agent=None):
         raise SystemExit(f"Switch to the task branch {state['branch']} before submitting.")
     if authenticated_login().casefold() != state["handle"].casefold():
         raise SystemExit("Use the same GitHub account that claimed this assignment.")
-    if command("git", "status", "--porcelain", "--untracked-files=all"):
+    dirty_lines, ignored_collisions = _real_dirty_status_lines(protected_entry=state["gap"].get("file"))
+    if ignored_collisions:
+        print(
+            f"Note: ignored {len(ignored_collisions)} case-insensitive checkout artifact(s) already present in HEAD.",
+            file=sys.stderr,
+        )
+    if dirty_lines:
         raise SystemExit("Commit the assigned proof file and leave the task checkout clean.")
     head = command("git", "rev-parse", "HEAD")
     expected_diff = "A\0" + state["gap"]["file"] + "\0"
@@ -569,7 +733,7 @@ def submit(path, state, number, agent=None):
             desk("release", {"reason": "superseded"}, token, problem=problem)
             state.pop("pending_token", None)
             save(path, state)
-            raise SystemExit("The published lemma changed. Start again from the current default branch.")
+            raise SystemExit("The published lemma changed. Start again from the current default branch.") from None
         state.pop("pending_token", None)
         state["token"] = token
         save(path, state)
@@ -607,6 +771,7 @@ def cancel_submission(path, state, *, gist=None, challenge_token=None, expires_a
         auth_pass=auth_pass,
     )
     state["cancelled"] = True
+    state.pop("pending_direct", None)
     save(path, state)
     print(json.dumps(response, indent=2, ensure_ascii=False))
     return response

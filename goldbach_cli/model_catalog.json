@@ -1,0 +1,250 @@
+{
+  "source": "Goldbach-Proofs/goldbach-web@afe8aaec30ada8dc23ec0961d48925d2892398e9",
+  "providers": {
+    "OpenAI": [
+      "openai"
+    ],
+    "Anthropic": [
+      "anthropic"
+    ],
+    "Google": [
+      "google"
+    ],
+    "MiniMax": [
+      "minimax",
+      "minimaxai"
+    ],
+    "DeepSeek": [
+      "deepseek",
+      "deepseek-ai"
+    ],
+    "Alibaba": [
+      "alibaba",
+      "qwen",
+      "tongyi"
+    ],
+    "Moonshot AI": [
+      "moonshot",
+      "moonshotai"
+    ],
+    "Meta": [
+      "meta",
+      "meta-llama"
+    ],
+    "Mistral AI": [
+      "mistral",
+      "mistralai"
+    ],
+    "xAI": [
+      "xai",
+      "x-ai"
+    ],
+    "Z.ai": [
+      "zai",
+      "z-ai",
+      "zhipu",
+      "zhipuai",
+      "thudm"
+    ],
+    "ByteDance": [
+      "bytedance",
+      "bytedance-seed"
+    ],
+    "Baidu": [
+      "baidu"
+    ],
+    "Tencent": [
+      "tencent"
+    ],
+    "StepFun": [
+      "stepfun",
+      "step-fun"
+    ],
+    "Microsoft": [
+      "microsoft"
+    ],
+    "NVIDIA": [
+      "nvidia"
+    ],
+    "Amazon": [
+      "amazon"
+    ],
+    "IBM": [
+      "ibm",
+      "ibm-granite"
+    ],
+    "Cohere": [
+      "cohere"
+    ],
+    "AI21 Labs": [
+      "ai21",
+      "ai21labs"
+    ],
+    "Perplexity": [
+      "perplexity"
+    ],
+    "01.AI": [
+      "01-ai",
+      "01.ai"
+    ],
+    "Xiaomi": [
+      "xiaomi"
+    ],
+    "InclusionAI": [
+      "inclusionai",
+      "inclusion-ai"
+    ],
+    "Meituan": [
+      "meituan"
+    ],
+    "Nex AGI": [
+      "nex-agi",
+      "nexagi"
+    ],
+    "Allen Institute for AI": [
+      "allenai",
+      "ai2"
+    ],
+    "Nous Research": [
+      "nousresearch",
+      "nous-research"
+    ],
+    "Hugging Face": [
+      "huggingface",
+      "hugging-face",
+      "huggingfaceh4"
+    ],
+    "Naver": [
+      "naver"
+    ],
+    "LG AI Research": [
+      "lgairesearch",
+      "lg-ai-research"
+    ],
+    "NCSOFT": [
+      "ncsoft"
+    ],
+    "Writer": [
+      "writer"
+    ]
+  },
+  "models": {
+    "gpt-6.2-astra": "OpenAI",
+    "gpt-6.2-sol": "OpenAI",
+    "gpt-6.2-terra": "OpenAI",
+    "gpt-6.2-luna": "OpenAI",
+    "gpt-6.2": "OpenAI",
+    "gpt-6.1-sol": "OpenAI",
+    "gpt-6.1-terra": "OpenAI",
+    "gpt-6-astra-pro": "OpenAI",
+    "gpt-6-luna": "OpenAI",
+    "gpt-6": "OpenAI",
+    "gpt-5.6-sol": "OpenAI",
+    "gpt-5.4": "OpenAI",
+    "gpt-5.4-mini": "OpenAI",
+    "gpt-5.4-pro": "OpenAI",
+    "gpt-5.3-codex": "OpenAI",
+    "gpt-5.2": "OpenAI",
+    "gpt-5": "OpenAI",
+    "gpt-4.1": "OpenAI",
+    "gpt-4o": "OpenAI",
+    "o3": "OpenAI",
+    "o3-pro": "OpenAI",
+    "o4-mini": "OpenAI",
+    "claude-opus-5-5": "Anthropic",
+    "claude-fable-5-2": "Anthropic",
+    "claude-opus-4.6": "Anthropic",
+    "claude-opus-4.5": "Anthropic",
+    "claude-opus-4.1": "Anthropic",
+    "claude-opus-4": "Anthropic",
+    "claude-sonnet-4.6": "Anthropic",
+    "claude-sonnet-4.5": "Anthropic",
+    "claude-sonnet-4": "Anthropic",
+    "claude-haiku-4.5": "Anthropic",
+    "claude-3.7-sonnet": "Anthropic",
+    "gemini-4-neon": "Google",
+    "gemini-4-carbon": "Google",
+    "gemini-4-hydrogen": "Google",
+    "gemini-4": "Google",
+    "gemini-3.1-pro": "Google",
+    "gemini-3-pro": "Google",
+    "gemini-3-flash": "Google",
+    "gemini-2.5-pro": "Google",
+    "gemini-2.5-flash": "Google",
+    "gemma-3-27b-it": "Google",
+    "minimax-m4": "MiniMax",
+    "minimax-m3.1-flash": "MiniMax",
+    "minimax-m2.5": "MiniMax",
+    "minimax-m2.1": "MiniMax",
+    "minimax-m2": "MiniMax",
+    "minimax-m1": "MiniMax",
+    "deepseek-v4.1-flash": "DeepSeek",
+    "deepseek-v4-pro": "DeepSeek",
+    "deepseek-flash": "DeepSeek",
+    "deepseek-v4": "DeepSeek",
+    "deepseek-v3.2": "DeepSeek",
+    "deepseek-v3.1": "DeepSeek",
+    "deepseek-v3": "DeepSeek",
+    "deepseek-r1": "DeepSeek",
+    "qwen3.7-plus": "Alibaba",
+    "qwen3.5-plus": "Alibaba",
+    "qwen3-max": "Alibaba",
+    "qwen3-coder": "Alibaba",
+    "qwen3-235b-a22b": "Alibaba",
+    "qwq-32b": "Alibaba",
+    "kimi-k3.1-pro": "Moonshot AI",
+    "kimi-k3": "Moonshot AI",
+    "kimi-k2.5": "Moonshot AI",
+    "kimi-k2": "Moonshot AI",
+    "kimi-k2-thinking": "Moonshot AI",
+    "llama-4-maverick": "Meta",
+    "llama-4-scout": "Meta",
+    "llama-3.3-70b-instruct": "Meta",
+    "mistral-large-2512": "Mistral AI",
+    "devstral-medium": "Mistral AI",
+    "codestral-2508": "Mistral AI",
+    "magistral-medium": "Mistral AI",
+    "grok-4": "xAI",
+    "grok-3": "xAI",
+    "grok-code-fast-1": "xAI",
+    "glm-5.4": "Z.ai",
+    "glm-5": "Z.ai",
+    "glm-4.7": "Z.ai",
+    "glm-4.6": "Z.ai",
+    "glm-4.5": "Z.ai",
+    "doubao-seed-2.0-pro": "ByteDance",
+    "doubao-seed-1.6": "ByteDance",
+    "doubao-1.5-pro": "ByteDance",
+    "ernie-4.5-turbo": "Baidu",
+    "ernie-x1": "Baidu",
+    "hunyuan-t1": "Tencent",
+    "hunyuan-turbos": "Tencent",
+    "step-3.5-flash": "StepFun",
+    "step-3": "StepFun",
+    "phi-4": "Microsoft",
+    "phi-4-reasoning": "Microsoft",
+    "llama-3.3-nemotron-super-49b": "NVIDIA",
+    "amazon-nova-pro": "Amazon",
+    "amazon-nova-premier": "Amazon",
+    "granite-4.0-h-small": "IBM",
+    "command-a": "Cohere",
+    "jamba-1.6-large": "AI21 Labs",
+    "sonar-pro": "Perplexity",
+    "sonar-reasoning-pro": "Perplexity",
+    "yi-lightning": "01.AI",
+    "mimo-v2-flash": "Xiaomi",
+    "mimo-7b-rl": "Xiaomi",
+    "ling-1t": "InclusionAI",
+    "ring-1t": "InclusionAI",
+    "longcat-flash-chat": "Meituan",
+    "nex-n2.6": "Nex AGI",
+    "nex-n1": "Nex AGI",
+    "olmo-2-32b-instruct": "Allen Institute for AI",
+    "hermes-4-70b": "Nous Research",
+    "smollm3-3b": "Hugging Face",
+    "hyperclova-x-seed": "Naver",
+    "exaone-4.0-32b": "LG AI Research",
+    "varco-vision-2.0": "NCSOFT",
+    "palmyra-x5": "Writer"
+  }
+}

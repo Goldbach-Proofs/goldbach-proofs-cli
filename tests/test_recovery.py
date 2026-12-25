@@ -23,7 +23,11 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             store = Path(tmp) / "leases.json"
             store.write_text(
-                json.dumps([{"handle": "alice", "problem": "goldbach", "gap": "L-goldbach-001", "token": TOKEN}]),
+                json.dumps([
+                    {"handle": "alice", "problem": "goldbach", "gap": "L-goldbach-001", "token": TOKEN},
+                    {"handle": "alice", "problem": "goldbach", "gap": "L-goldbach-001", "token": "B" * 43,
+                     "site": "https://other.invalid"},
+                ]),
                 encoding="utf-8",
             )
             buf = io.StringIO()

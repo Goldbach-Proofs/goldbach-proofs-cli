@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,6 +15,25 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from goldbach_cli import entrypoint, submissions, v3_control
+
+
+class SiteConfigTests(unittest.TestCase):
+    def test_cli_uses_main_site_without_an_override(self) -> None:
+        env = os.environ.copy()
+        env.pop("GOLDBACH_SITE", None)
+        site = subprocess.check_output(
+            [sys.executable, "-c", "from goldbach_cli.config import SITE; print(SITE)"],
+            cwd=Path(__file__).resolve().parents[1], env=env, text=True,
+        )
+        self.assertEqual(site.strip(), "https://www.goldbach.tech")
+
+    def test_cli_preserves_custom_site_and_removes_trailing_slash(self) -> None:
+        env = dict(os.environ, GOLDBACH_SITE="https://staging.goldbach.tech/custom/")
+        site = subprocess.check_output(
+            [sys.executable, "-c", "from goldbach_cli.config import SITE; print(SITE)"],
+            cwd=Path(__file__).resolve().parents[1], env=env, text=True,
+        )
+        self.assertEqual(site.strip(), "https://staging.goldbach.tech/custom")
 
 
 class V3ControlTests(unittest.TestCase):
@@ -47,7 +69,12 @@ class V3ControlTests(unittest.TestCase):
             outside = root / "Outside.lean"
             outside.write_bytes(b"import Mathlib\n")
             link = folder / "Helper.lean"
-            link.symlink_to(outside)
+            try:
+                link.symlink_to(outside)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+                self.skipTest("Windows account lacks permission to create a symlink")
             with self.assertRaises(SystemExit) as ctx:
                 v3_control.collect_submission_files(folder, "Main.lean")
             self.assertIn(str(link), str(ctx.exception))
@@ -93,15 +120,18 @@ class V3ControlTests(unittest.TestCase):
                 response = urlopen.return_value.__enter__.return_value
                 response.status = 200
                 response.headers = {"Content-Type": "application/json"}
-                response.read.return_value = json.dumps({"target_file": entry, "submission_id": "demo"}).encode()
+                response.read.return_value = json.dumps({
+                    "target_file": entry, "target_module": "Conjectures.Goldbach.Demo",
+                    "task": {"id": "L-goldbach-demo", "statement": "True"}, "submission_id": "demo",
+                }).encode()
                 argv = ["submit", "L-goldbach-demo", "unused", "--skip-preflight"] + extra
                 if content_type is None:
                     with self.assertRaisesRegex(SystemExit, "telemetry.*JSON"):
                         v3_control.main(argv)
-                    self.assertEqual(urlopen.call_count, 3)
+                    self.assertEqual(urlopen.call_count, 1)
                     continue
                 v3_control.main(argv)
-                self.assertEqual(urlopen.call_count, 4)
+                self.assertEqual(urlopen.call_count, 2)
                 request = urlopen.call_args.args[0]
                 self.assertIn("/api/v1/submissions", request.full_url)
                 self.assertEqual(request.get_header("Content-type"), content_type)
@@ -136,7 +166,7 @@ class V3ControlTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_client = MagicMock()
-            fake_client.request.return_value = {"status": "published", "tasks": [{"id": "L-goldbach-demo"}]}
+            fake_client.request.return_value = {"dry_run": True, "ok": True, "validated": 1}
             buf = io.StringIO()
             with (
                 patch("goldbach_cli.v3_control.build_client", return_value=fake_client),
@@ -155,7 +185,7 @@ class V3ControlTests(unittest.TestCase):
                 json_body={"desk": "goldbach", "tasks": [{"id": "L-goldbach-demo", "statement": "1 + 1 = 2"}]},
             )
             out = json.loads(buf.getvalue())
-            self.assertEqual(out["status"], "published")
+            self.assertTrue(out["dry_run"])
 
     def test_v3_task_move_visibility_delete_and_route_delete(self) -> None:
         fake_client = MagicMock()
@@ -170,11 +200,11 @@ class V3ControlTests(unittest.TestCase):
             )
 
             with redirect_stdout(io.StringIO()):
-                v3_control.main(["task", "visibility", "L-goldbach-x", "--visibility", "hidden", "--reason", "draft"])
+                v3_control.main(["task", "visibility", "L-goldbach-x", "--visibility", "reserve", "--reason", "draft"])
             fake_client.request.assert_called_with(
                 "POST",
                 "/api/v1/tasks/L-goldbach-x/visibility",
-                json_body={"visibility": "hidden", "reason": "draft"},
+                json_body={"visibility": "reserve", "reason": "draft"},
             )
 
             with redirect_stdout(io.StringIO()):
@@ -266,6 +296,178 @@ class V3ControlTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(out.count("OK ModA"), 1)
         self.assertEqual(out.count("OK ModB"), 1)
+
+    def test_v3_tasks_auto_enables_summary_when_limit_gt_50(self) -> None:
+        fake_client = MagicMock()
+        fake_client.request.return_value = {
+            "total": 1,
+            "limit": 100,
+            "offset": 0,
+            "tasks": [{"id": "L-goldbach-demo", "desk": "goldbach", "points": 10, "readiness": "ready"}],
+        }
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        with (
+            patch.object(v3_control, "build_client", return_value=fake_client),
+            redirect_stdout(out_buf),
+            redirect_stderr(err_buf),
+        ):
+            v3_control.main(["tasks", "--desk", "goldbach", "--limit", "100"])
+        self.assertIn("summary", fake_client.request.call_args.kwargs["params"])
+        self.assertEqual(fake_client.request.call_args.kwargs["params"]["summary"], "1")
+        self.assertIn("automatically enables --summary", err_buf.getvalue())
+        self.assertIn("L-goldbach-demo", out_buf.getvalue())
+
+    def test_fetch_verified_imports_uses_etag_and_reuses_cache_on_304(self) -> None:
+        import gzip as _gzip
+        from urllib.error import HTTPError as _HTTPError
+
+        sample = {"Conjectures.Demo": "a" * 64}
+        gz = _gzip.compress(json.dumps(sample).encode("utf-8"))
+
+        resp_200 = MagicMock()
+        resp_200.__enter__.return_value.status = 200
+        resp_200.__enter__.return_value.headers = {"Content-Encoding": "gzip", "ETag": '"ETAG_V1"'}
+        resp_200.__enter__.return_value.read.return_value = gz
+
+        err_304 = _HTTPError(
+            "https://test.example/verified-imports.json",
+            304,
+            "Not Modified",
+            {"ETag": '"ETAG_V1"'},
+            io.BytesIO(b""),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            client = v3_control.Client("https://test.example", token="gb_tok")
+            with patch.object(v3_control, "urlopen", side_effect=[resp_200, err_304]) as mock_open:
+                first = client.fetch_verified_imports(cache_dir=cdir)
+                second = client.fetch_verified_imports(cache_dir=cdir)
+            self.assertEqual(first, sample)
+            self.assertEqual(second, sample)
+            self.assertEqual(mock_open.call_count, 2)
+            req2 = mock_open.call_args_list[1].args[0]
+            self.assertEqual(req2.get_header("If-none-match"), '"ETAG_V1"')
+            self.assertEqual(req2.get_header("Accept-encoding"), "gzip")
+
+    def test_catalogue_list_tasks_migrates_to_authenticated_v1_tasks(self) -> None:
+        from goldbach_cli import catalogue
+
+        no_tok = v3_control.Client("https://test.example", token="")
+        with patch.object(v3_control, "build_client", return_value=no_tok):
+            with self.assertRaisesRegex(ValueError, "/api/v1/tasks"):
+                catalogue.list_tasks("goldbach", 10)
+
+        fake_client = MagicMock()
+        fake_client.token = "gb_valid"
+        fake_client.request.return_value = {
+            "total": 1,
+            "limit": 100,
+            "offset": 0,
+            "tasks": [{"id": "L-goldbach-1", "desk": "goldbach", "points": 5, "readiness": "ready"}],
+        }
+        with patch.object(v3_control, "build_client", return_value=fake_client):
+            res = catalogue.list_tasks("goldbach", 100, compact=True, include_challenges=True)
+        self.assertEqual(res["problem"], "goldbach")
+        self.assertEqual(res["available"], 1)
+        self.assertEqual(res["tasks"][0]["id"], "L-goldbach-1")
+        call_kwargs = fake_client.request.call_args.kwargs
+        self.assertEqual(call_kwargs["params"]["summary"], "1")
+        self.assertEqual(call_kwargs["params"]["desk"], "goldbach")
+
+    def test_verify_desk_live_probes_v1_tasks_summary_with_auth(self) -> None:
+        from goldbach_cli import desks
+
+        fake_client = MagicMock()
+        fake_client.base_url = "https://www.goldbach.tech"
+        fake_client.token = "gb_valid"
+        fake_client.unix_socket = ""
+        fake_client.request.return_value = {
+            "slug": "erdos",
+            "visibility": "public",
+            "title_zh": "埃尔德什",
+            "title_en": "Erdos",
+            "routes": [],
+        }
+        probed_paths: list[str] = []
+
+        def fake_probe(client, path, **kwargs):
+            probed_paths.append(path)
+            if "api/" in path:
+                return 200, "application/json", b'{"tasks":[]}'
+            return 200, "text/html", "<html>site.css 埃尔德什 Erdos</html>".encode("utf-8")
+
+        with patch.object(desks, "_http_probe", side_effect=fake_probe):
+            res = desks.verify_desk_live(fake_client, "erdos")
+        self.assertTrue(res["ok"])
+        self.assertIn("/api/v1/tasks?desk=erdos&limit=5&summary=1", probed_paths)
+        self.assertFalse(any(p.endswith("/api/tasks") or "/api/tasks?" in p for p in probed_paths))
+
+    def test_build_client_auto_falls_back_to_cached_contributor_pass(self) -> None:
+        cached = "u1.42.alice.9999999999." + "a" * 64
+        with (
+            patch("goldbach_cli.v3_control.load_config", return_value={}),
+            patch("goldbach_cli.v3_control.load_latest_cached_contributor_pass", return_value=cached),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            # Official URL gets cached contributor pass when no Bearer token is set
+            c_default = v3_control.build_client(argparse.Namespace())
+            self.assertEqual(c_default.token, "")
+            self.assertEqual(c_default.contributor_pass, cached)
+
+            # Mirror URL (movan.tech/goldbach) also gets cached contributor pass
+            c_mirror = v3_control.build_client(argparse.Namespace(url="https://www.movan.tech/goldbach"))
+            self.assertEqual(c_mirror.contributor_pass, cached)
+
+            # Arbitrary third-party URL does NOT receive cached contributor pass
+            c_other = v3_control.build_client(argparse.Namespace(url="https://other.example"))
+            self.assertEqual(c_other.contributor_pass, "")
+
+            # Explicit --contributor-pass works for any URL
+            c_exp = v3_control.build_client(argparse.Namespace(url="https://other.example", contributor_pass="u1.7.bob.999." + "b" * 64))
+            self.assertTrue(c_exp.contributor_pass.startswith("u1.7.bob."))
+
+            # Explicit Bearer token takes precedence over cached contributor pass
+            c_tok = v3_control.build_client(argparse.Namespace(token="gb_tok_123"))
+            self.assertEqual(c_tok.token, "gb_tok_123")
+            self.assertEqual(c_tok.contributor_pass, "")
+
+    def test_catalogue_list_tasks_and_http_probe_work_with_contributor_pass_only(self) -> None:
+        from goldbach_cli import catalogue, desks
+
+        cpass = "u1.42.alice.9999999999." + "c" * 64
+        client = v3_control.Client("https://test.example", token="", contributor_pass=cpass)
+        fake_resp = MagicMock()
+        fake_resp.__enter__.return_value.status = 200
+        fake_resp.__enter__.return_value.headers = {"Content-Type": "application/json"}
+        fake_resp.__enter__.return_value.read.return_value = json.dumps({
+            "total": 1,
+            "limit": 100,
+            "offset": 0,
+            "tasks": [{"id": "L-goldbach-pass-1", "desk": "goldbach", "points": 5, "readiness": "ready"}],
+        }).encode("utf-8")
+
+        with (
+            patch.object(v3_control, "build_client", return_value=client),
+            patch.object(v3_control, "urlopen", return_value=fake_resp) as mock_open,
+        ):
+            res = catalogue.list_tasks("goldbach", 100, compact=True, include_challenges=True)
+        self.assertEqual(res["tasks"][0]["id"], "L-goldbach-pass-1")
+        req = mock_open.call_args.args[0]
+        self.assertEqual(req.get_header("X-goldbach-auth"), cpass)
+        self.assertIsNone(req.get_header("Authorization"))
+
+        # desks._http_probe also forwards X-Goldbach-Auth when no Bearer token is set
+        probe_resp = MagicMock()
+        probe_resp.__enter__.return_value.status = 200
+        probe_resp.__enter__.return_value.headers = {"Content-Type": "application/json"}
+        probe_resp.__enter__.return_value.read.return_value = b'{"tasks":[]}'
+        with patch.object(desks, "urlopen", return_value=probe_resp) as mock_probe_open:
+            status, _, _ = desks._http_probe(client, "/api/v1/tasks?desk=goldbach&limit=5&summary=1")
+        self.assertEqual(status, 200)
+        preq = mock_probe_open.call_args.args[0]
+        self.assertEqual(preq.get_header("X-goldbach-auth"), cpass)
+        self.assertIsNone(preq.get_header("Authorization"))
 
 
 if __name__ == "__main__":

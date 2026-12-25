@@ -18,7 +18,9 @@ from pathlib import Path
 from .config import (
     LEASE_TOKEN,
     RELEASE_REASONS,
+    SITE,
     authenticated_login,
+    cli_command,
     command,
     infer_problem_for_gap,
     pending_claim_path,
@@ -61,6 +63,7 @@ def recover_lease(
             matching = [
                 item for item in entries
                 if isinstance(item, dict)
+                and item.get("site", SITE) == SITE
                 and str(item.get("handle", "")).casefold() == handle.casefold()
                 and item.get("problem", "goldbach") == problem
                 and (not gap or item.get("gap") in (None, gap))
@@ -127,7 +130,7 @@ def recover_lease(
             if not re.fullmatch(r"[a-f0-9]{32}", gist_id):
                 raise ValueError("unexpected gist id")
         except (subprocess.CalledProcessError, KeyError, ValueError):
-            manual = f"python tools/goldbach.py release --recover {reason}"
+            manual = f"{cli_command()} release --recover {reason}"
             if problem != "goldbach":
                 manual += f" --problem {problem}"
             if gap:

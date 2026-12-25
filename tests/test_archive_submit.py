@@ -43,7 +43,12 @@ class ArchiveSubmitTests(unittest.TestCase):
             outside = root / "Outside.lean"
             outside.write_bytes(b"import Mathlib\n")
             link = folder / "Helper.lean"
-            link.symlink_to(outside)
+            try:
+                link.symlink_to(outside)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+                self.skipTest("Windows account lacks permission to create a symlink")
             with self.assertRaises(SystemExit) as ctx:
                 archive_submit.read_proof_source(folder)
             self.assertIn(str(link), str(ctx.exception))
@@ -148,8 +153,12 @@ class ArchiveSubmitTests(unittest.TestCase):
             buf = io.StringIO()
             with (
                 patch(
-                    "goldbach_cli.archive_submit._http_json",
-                    return_value=(200, {"gap": {"statement": stmt, "claims_closed": False}}),
+                    "goldbach_cli.archive_submit.desk",
+                    return_value={"kind": "prove", "gap": {
+                        "id": "L-goldbach-cut-43eedbd602c52072bc2f63c4", "file": entry,
+                        "module": "Conjectures.Cuts.Task43eedbd602c52072bc2f63c4",
+                        "statement": stmt, "claims_closed": False,
+                    }},
                 ),
                 patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--dry-run"]),
                 redirect_stdout(buf),
@@ -181,7 +190,10 @@ class ArchiveSubmitTests(unittest.TestCase):
             with (
                 patch(
                     "goldbach_cli.archive_submit._http_json",
-                    side_effect=[(200, {"gap": {"statement": "True"}}), (200, policy)],
+                    side_effect=[(200, {
+                        "task": {"id": "L-goldbach-cut-43eedbd602c52072bc2f63c4", "desk": "goldbach"},
+                        "target_file": entry, "target_module": module, "statement": "True",
+                    }), (200, policy)],
                 ) as request,
                 patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--dry-run", "--v3-token", "test-admin"]),
                 redirect_stdout(buf),
@@ -266,6 +278,49 @@ class ArchiveSubmitTests(unittest.TestCase):
                     entrypoint.main()
             self.assertIn("refute target mismatch", str(ctx.exception))
 
+    def test_single_file_uses_committed_source_on_crlf_checkout(self) -> None:
+        entry = "lean/Conjectures/Goldbach/Example.lean"
+        module = "Conjectures.Goldbach.Example"
+        gap = {"file": entry, "module": module, "imports": []}
+        source = f"import Mathlib\ntheorem {module} : True := trivial\n".encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=repo).strip()
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            (repo / ".gitattributes").write_bytes(b"*.lean text eol=crlf\n")
+            git("add", ".gitattributes")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD").decode()
+            work_file = repo / entry
+            work_file.parent.mkdir(parents=True)
+            work_file.write_bytes(source.replace(b"\n", b"\r\n"))
+            git("add", entry)
+            git("commit", "-q", "-m", "add proof")
+            head = git("rev-parse", "HEAD").decode()
+            self.assertEqual(git("status", "--porcelain"), b"")
+            self.assertIn(b"\r\n", work_file.read_bytes())
+            blob = subprocess.check_output(["git", "cat-file", "blob", f"{head}:{entry}"], cwd=repo)
+            self.assertEqual(blob, source)
+            self.assertEqual(lean_guard.read_submission_sources(repo, base, head, gap, "prove"),
+                             {entry: blob})
+
+            # A sparse checkout can legitimately omit the file from disk.
+            git("update-index", "--skip-worktree", entry)
+            work_file.unlink()
+            self.assertEqual(git("status", "--porcelain"), b"")
+            self.assertEqual(lean_guard.read_submission_sources(repo, base, head, gap, "prove"),
+                             {entry: blob})
+
+    def test_guard_rejects_crlf_in_committed_proof(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "LF"):
+            lean_guard.local_check_proof(b"import Mathlib\r\ntheorem exampleOk : True := trivial\r\n",
+                                         {"imports": []}, Path("."))
+
     def test_lean_guard_allows_multi_file_refute_and_rejects_cut(self) -> None:
         module = "Conjectures.Cuts.Refute0123456789abcdef01234567"
         entry = "lean/Conjectures/Cuts/Refute0123456789abcdef01234567.lean"
@@ -306,7 +361,7 @@ class ArchiveSubmitTests(unittest.TestCase):
         module = "Conjectures.Cuts.Task43eedbd602c52072bc2f63c4"
         entry = "lean/Conjectures/Cuts/Task43eedbd602c52072bc2f63c4.lean"
         source = f"import Mathlib\ntheorem {module} : True := trivial\n".encode()
-        gap = {"module": module, "file": entry, "statement": "True"}
+        gap = {"id": "L-goldbach-cut-43eedbd602c52072bc2f63c4", "module": module, "file": entry, "statement": "True"}
         fields = {"reasoning_effort", "token_usage", "task_time_ms"}
         cases = [
             ([], {}),
@@ -330,11 +385,13 @@ class ArchiveSubmitTests(unittest.TestCase):
                     def open_request(request, timeout):
                         if request.full_url.endswith("/api/desk/prepare-task"):
                             return io.BytesIO(json.dumps({"gap": gap}).encode())
-                        return io.BytesIO(b'{"already_received": true}')
+                        return io.BytesIO(b'{"already_received": true, "submission_id": "demo"}')
 
                     with (
                         patch("sys.argv", argv + flags),
-                        patch("goldbach_cli.archive_submit._http_json", return_value=(200, {"gap": gap})),
+                        patch("goldbach_cli.archive_submit._http_json", side_effect=[
+                            (200, {"task": gap, "target_file": entry, "target_module": module}), (200, {}),
+                        ]),
                         patch("goldbach_cli.archive_submit._resolve_handle", return_value="alice"),
                         patch("goldbach_cli.archive_submit.ensure_contributor_pass", return_value="test-pass"),
                         patch("urllib.request.build_opener") as build_opener,
@@ -410,7 +467,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                 argv = ["goldbach_cli.py", "submit", "--model", "DEMO", "--harness", "codex",
                         "--harness-version", "V1", "--force-model"] + ([] if private else ["7"])
 
-                def run(extra):
+                def run(extra, argv=argv):
                     with patch("sys.argv", argv + extra):
                         entrypoint.main()
 
@@ -419,7 +476,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                     patch.object(entrypoint, "command", return_value=tmp),
                     patch.object(submissions, "current_branch", return_value="proof"),
                     patch.object(submissions, "authenticated_login", return_value="alice"),
-                    patch.object(submissions, "command", side_effect=lambda *args: {
+                    patch.object(submissions, "command", side_effect=lambda *args, pr=pr: {
                         "status": "", "rev-parse": tmp if args[-1] == "--show-toplevel" else head,
                         "api": json.dumps(pr),
                     }[args[1]]),
@@ -510,7 +567,6 @@ class ArchiveSubmitTests(unittest.TestCase):
                 raise AssertionError(f"unexpected desk action {action}")
 
             with (
-                patch("goldbach_cli.archive_submit._http_json", return_value=(200, {"gap": {"id": gap_id, "statement": stmt, "claims_closed": False}})),
                 patch("goldbach_cli.archive_submit._resolve_handle", return_value="alice"),
                 patch("goldbach_cli.archive_submit.ensure_contributor_pass", return_value="u1.1.alice.9999999999." + "0" * 64),
                 patch("goldbach_cli.archive_submit.desk", side_effect=fake_desk),

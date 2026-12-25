@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import sys
@@ -12,15 +13,18 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from goldbach_cli import entrypoint, heartbeat, http_auth
+from goldbach_cli import entrypoint, heartbeat, http_auth, v3_control
 from goldbach_cli.http_auth import DeskRefusal
 
 
 class HeartbeatSelfHealTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = self.tmp / "display-reports-v1.json"
-        self.enterContext(patch.object(heartbeat, "user_display_report_store_path", return_value=self.store))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = Path(directory.name) / "display-reports-v1.json"
+        store_path = patch.object(heartbeat, "user_display_report_store_path", return_value=self.store)
+        store_path.start()
+        self.addCleanup(store_path.stop)
 
     def test_report_auto_switches_on_409_from_legacy_server_and_persists_state(self) -> None:
         calls: list[tuple[str, dict, str]] = []
@@ -245,6 +249,138 @@ class HeartbeatSelfHealTests(unittest.TestCase):
             auto_replace=False,
         )
         self.assertEqual(json.loads(buf.getvalue())["lease_id"], 55)
+
+    def test_desk_and_v3_client_send_gzip_and_decompress_responses(self) -> None:
+        seen_headers: list[dict] = []
+
+        class _GzipResp:
+            status = 200
+            headers = {"Content-Type": "application/json; charset=utf-8", "Content-Encoding": "gzip"}
+
+            def __init__(self, payload: bytes):
+                self._payload = gzip.compress(payload)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=None):
+                return self._payload if n is None else self._payload[:n]
+
+        class _DeskOpener:
+            def open(self, req, timeout=30):
+                seen_headers.append(dict(req.header_items()))
+                return _GzipResp(b'{"lease_id": 99, "gap": "L-goldbach-001"}')
+
+        with patch.object(http_auth.urllib.request, "build_opener", return_value=_DeskOpener()):
+            res = http_auth.desk("display-renew", {"lease_id": 99}, problem="goldbach", auth_pass="pass")
+        self.assertEqual(res["lease_id"], 99)
+        self.assertEqual(seen_headers[-1].get("Accept-encoding"), "gzip")
+
+        def fake_urlopen(req, timeout=60):
+            seen_headers.append(dict(req.header_items()))
+            return _GzipResp(b'{"total": 2, "tasks": [{"id": "L-goldbach-001"}]}')
+
+        client = v3_control.Client("https://www.goldbach.tech")
+        with patch.object(v3_control, "urlopen", side_effect=fake_urlopen):
+            v3_res = client.request("GET", "/api/v1/tasks", params={"limit": 20})
+        self.assertEqual(v3_res["total"], 2)
+        self.assertEqual(seen_headers[-1].get("Accept-encoding"), "gzip")
+
+    def test_load_public_json_and_v3_get_respect_429_retry_after(self) -> None:
+        calls = {"n": 0}
+
+        class _OkResp:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"tasks": []}'
+
+        class _Opener429:
+            def open(self, req, timeout=30):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise urllib.error.HTTPError(
+                        req.full_url, 429, "Too Many Requests", {"Retry-After": "7"}, io.BytesIO(b'{"error":"rate_limited"}')
+                    )
+                return _OkResp()
+
+        with patch.object(http_auth.time, "sleep") as sleep_mock:
+            data = http_auth.load_public_json(_Opener429(), "https://www.goldbach.tech/api/tasks?limit=20")
+        self.assertEqual(data, {"tasks": []})
+        sleep_mock.assert_called_once_with(7.0)
+
+        v3_calls = {"n": 0}
+
+        def fake_urlopen(req, timeout=60):
+            v3_calls["n"] += 1
+            if v3_calls["n"] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url, 429, "Too Many Requests", {"Retry-After": "9"}, io.BytesIO(b'{"error":"rate_limited"}')
+                )
+            return _OkResp()
+
+        client = v3_control.Client("https://www.goldbach.tech")
+        with patch.object(v3_control, "urlopen", side_effect=fake_urlopen), \
+             patch.object(v3_control.time, "sleep") as sleep_mock:
+            out = client.request("GET", "/api/v1/tasks", params={"limit": 20})
+        self.assertEqual(out, {"tasks": []})
+        sleep_mock.assert_called_once_with(9.0)
+
+    def test_heartbeat_loop_resets_lease_on_410_and_stops_on_non_retryable_4xx(self) -> None:
+        # Unhandled 410 resets current_lease_id so next tick calls report_task instead of looping on dead ID.
+        seen_actions: list[str] = []
+
+        def fake_report(gap, **kwargs):
+            seen_actions.append("report")
+            return {"lease_id": 10 if len(seen_actions) == 1 else 20, "gap": gap}
+
+        def fake_renew(lease_id, **kwargs):
+            seen_actions.append(f"renew:{lease_id}")
+            if lease_id == 10:
+                raise DeskRefusal("display-renew", 410, "display_lease_inactive")
+            raise DeskRefusal("display-renew", 409, "stale_display_lease")
+
+        sleeps: list[float] = []
+        with patch.object(heartbeat, "report_task", side_effect=fake_report), \
+             patch.object(heartbeat, "renew_task_report", side_effect=fake_renew), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with self.assertRaises(DeskRefusal) as cm:
+                heartbeat.run_heartbeat_loop(
+                    "L-goldbach-001",
+                    problem="goldbach",
+                    handle="alice",
+                    auth_pass_fn=lambda: "pass",
+                    interval=60,
+                    sleep_fn=lambda s: sleeps.append(s),
+                )
+        self.assertEqual(cm.exception.status, 409)
+        self.assertEqual(seen_actions, ["report", "renew:10", "report", "renew:20"])
+
+        # Repeated 401 must stop after 1 pass refresh instead of looping forever.
+        auth_calls = {"n": 0}
+        with patch.object(heartbeat, "report_task", side_effect=DeskRefusal("display-register", 401, "expired")), \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with self.assertRaises(DeskRefusal) as cm:
+                heartbeat.run_heartbeat_loop(
+                    "L-goldbach-001",
+                    problem="goldbach",
+                    handle="alice",
+                    auth_pass_fn=lambda: (auth_calls.__setitem__("n", auth_calls["n"] + 1) or "expired-pass"),
+                    interval=60,
+                    sleep_fn=lambda _s: None,
+                )
+        self.assertEqual(cm.exception.status, 401)
+        self.assertEqual(auth_calls["n"], 2)
 
 
 if __name__ == "__main__":

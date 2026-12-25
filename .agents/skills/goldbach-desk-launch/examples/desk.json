@@ -1,0 +1,31 @@
+{
+  "slug": "parity-example",
+  "visibility": "reserve",
+  "title_zh": "奇偶性示例研究台",
+  "title_en": "Parity example desk",
+  "question_zh": "如何用自然数的奇偶性约束两个平方数的和？",
+  "question_en": "How does parity constrain the sum of two natural squares?",
+  "summary_zh": "仅用于离线校验建台文件。先研究单个平方的余数，再组合两个余数。",
+  "summary_en": "Offline specification example only. First study residues of a square and then combine two residues.",
+  "formula": "n² ≡ n (mod 2)",
+  "routes": [
+    {
+      "id": "residues",
+      "title_zh": "平方的余数",
+      "title_en": "Residues of squares",
+      "feeds": []
+    }
+  ],
+  "tasks": [
+    {
+      "id": "L-parity-example-square",
+      "route_id": "residues",
+      "role": "lemma",
+      "statement": "∀ n : Nat, (n * n) % 2 = n % 2",
+      "plain_statement": {
+        "zh": "自然数和它的平方除以二得到相同的余数。",
+        "en": "A natural number and its square have the same remainder modulo two."
+      }
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 """GitHub PR 与 Commit 社区同行评审（Review）读写模块。
 
 【设计意图】
-将相对独立的证明评审子命令（`review` / `read-reviews`）彻底从认领与提交主流程剥离，方便单独单测目标解析与正文合规校验。
+将相对独立的证明评审子命令（`review` / `reviews`）彻底从认领与提交主流程剥离，方便单独单测目标解析与正文合规校验。
 
 【核心实现】
 - `parse_review_target()`、`resolve_review_target()`、`_lookup_gap_file()`：支持按引理编号（`L-...`）、PR 号（`#42`）、Lean 模块名、文件路径或 40 位 Commit SHA 定位评审对象。
@@ -12,29 +12,25 @@
 import json
 import re
 import subprocess
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from .config import (
     AGENT_REVIEW_TAG,
     GAP_ID,
     HARNESS_NAMES,
     REPO,
-    SITE,
     authenticated_login,
     command,
-    infer_problem_for_gap,
     normalize_identifier,
-    cli_repo_root,
+    workspace_gaps,
 )
-from .http_auth import NoRedirect, load_public_json
+from .catalogue import task_detail
 
 
 REVIEW_MODULE_RE = re.compile(r"Conjectures(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 
 
-REVIEW_PATH_RE = re.compile(r"lean/Conjectures/[A-Za-z0-9_/]+\.lean")
+REVIEW_PATH_RE = re.compile(r"lean/Conjectures/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+\.lean")
 
 
 def normalize_review_body(body):
@@ -71,35 +67,17 @@ def parse_review_target(raw):
 
 
 def _lookup_gap_file(gap_id):
-    root = cli_repo_root()
-    for rel in ("research/gaps.json", "research/problems.json"):
-        candidate = root / rel
-        if not candidate.is_file():
-            continue
-        try:
-            data = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        gaps = data.get("gaps", ()) if rel.endswith("gaps.json") else (
-            item for problem in data.values() for item in problem.get("gaps", ())
-        )
-        for item in gaps:
-            if item.get("id") == gap_id and isinstance(item.get("file"), str):
-                return item["file"]
-    problem = infer_problem_for_gap(gap_id, None)
-    prefix = "" if problem == "goldbach" else f"/problems/{problem}"
-    opener = urllib.request.build_opener(NoRedirect())
-    url = f"{SITE}{prefix}/api/task?lemma={urllib.parse.quote(gap_id)}"
-    try:
-        detail = load_public_json(opener, url)
-    except (urllib.error.HTTPError, urllib.error.URLError, OSError) as error:
-        raise SystemExit(
-            f"Could not look up lemma '{gap_id}' on the desk ({error}).\n"
-            "Pass the module name (Conjectures...) or the 40-character commit SHA instead."
-        ) from None
-    if isinstance(detail, dict) and isinstance(detail.get("file"), str):
-        return detail["file"]
-    raise SystemExit(f"Could not find registered proof file for lemma '{gap_id}'.")
+    hint = (f"Could not verify a proof path for '{gap_id}'. "
+            "Pass the module name (Conjectures...) or a full commit SHA instead.")
+    item = next((gap for _, gap in workspace_gaps() if gap.get("id") == gap_id), None)
+    if item is None or not item.get("file"):
+        item = task_detail(gap_id, hint)
+    proof_path, module = item.get("file"), item.get("module")
+    if not isinstance(proof_path, str) or not REVIEW_PATH_RE.fullmatch(proof_path):
+        raise SystemExit(hint)
+    if module is not None and module != proof_path.removeprefix("lean/").removesuffix(".lean").replace("/", "."):
+        raise SystemExit(hint)
+    return proof_path
 
 
 def resolve_review_target(target):
@@ -200,6 +178,8 @@ def review(target, body, model, harness, dry_run=False):
 
 
 def read_reviews(target, limit):
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer")
     raw_kind, _ = parse_review_target(target) if not isinstance(target, int) else ("pr", target)
     kind, ident, resolved_path = resolve_review_target(target)
 

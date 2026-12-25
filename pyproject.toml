@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -17,7 +17,15 @@ gb = "goldbach_cli.v3_control:main"
 goldbach-mcp = "goldbach_cli.mcp_server:main"
 
 [tool.setuptools.dynamic]
-version = {attr = "goldbach_cli.__version__"}
+version = {attr = "goldbach_cli._version.__version__"}
 
-[tool.setuptools.packages.find]
-include = ["goldbach_cli*"]
+[tool.setuptools]
+packages = ["goldbach_cli", "goldbach_cli.bundled_skills"]
+package-dir = {"goldbach_cli.bundled_skills" = ".agents/skills"}
+
+[tool.setuptools.package-data]
+goldbach_cli = ["model_catalog.json"]
+"goldbach_cli.bundled_skills" = [
+    "*/SKILL.md", "*/references/*.md", "*/references/exemplars/*.md",
+    "*/scripts/*.py", "*/examples/*.json",
+]

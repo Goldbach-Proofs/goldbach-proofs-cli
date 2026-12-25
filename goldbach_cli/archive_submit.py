@@ -12,106 +12,59 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import re
 import secrets
 import struct
-import sys
-import tarfile
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
-from .config import SITE, authenticated_login, infer_problem_for_gap, submission_telemetry
-from .http_auth import DeskRefusal, NoRedirect, desk, ensure_contributor_pass
-
-MAX_FILE_BYTES = 128 * 1024
-MAX_BUNDLE_BYTES = 16 * 1024 * 1024
-MAX_BUNDLE_FILES = 128
-MAX_SUBDIR_DEPTH = 3
-
-ENTRY_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*\.lean$")
-BUNDLE_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9]*/[A-Z][A-Za-z0-9]*(?:/[A-Z][A-Za-z0-9]*)*\.lean$")
-IMPORT_LINE_RE = re.compile(r"^import ([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*)[ \t]*$")
-AFTER_IMPORT_RE = re.compile(r"(^|[^A-Za-z0-9_])import([^A-Za-z0-9_]|$)")
-THM_DECL_RE = re.compile(r"^\s*(@\[(local )?simp\] )?((private|protected) )?theorem ")
-LIMIT_OPT_RE = re.compile(
-    r"set_option (maxRecDepth|maxHeartbeats|synthInstance\.maxSize|synthInstance\.maxHeartbeats) ([0-9]+) in(?![A-Za-z0-9_])"
+from .catalogue import resolve_task_problem
+from .config import SITE, authenticated_login, cli_command, infer_problem_for_gap, save, submission_telemetry
+from .direct_submission import register_direct
+from .http_auth import NoRedirect, desk, ensure_contributor_pass
+from .lean_guard import (
+    BASE_IMPORTS, check_source_guards, import_allowed, parse_import_header,
+    theorem_target_error, upload_private_bytes,
 )
-# Empirically calibrated across all 29,106 accepted .lean files in main (0.00% false positives).
-SET_OPTION_BOUNDS: dict[str, tuple[int, int]] = {
-    "maxHeartbeats": (0, 1_000_000_000),
-    "maxRecDepth": (1, 2_000_000),
-    "synthInstance.maxHeartbeats": (1, 500_000),
-    "synthInstance.maxSize": (1, 2_048),
-}
-MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE = 1_000
-TACTIC_BOMB_RE = re.compile(
-    r"\b(?:interval_cases|fin_cases)\b[^\n;]*(?:\n[^\n;]*){0,3}?<;>\s*try\s*\(?\s*decide(?!\s*\+\s*kernel)\b"
+from .proof_files import (
+    MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_FILE_BYTES, MAX_SUBDIR_DEPTH,
+    case_collision_path, policy_limit, read_proof_source,
 )
-SIMP_ATTR_RE = re.compile(r"@\[(local )?simp\]")
 
-
-_LEAN_COMMENT_OUTSIDE_RE = re.compile(r"--|/-")
-_LEAN_COMMENT_INSIDE_RE = re.compile(r"/-|-/")
-
-
-def _strip_lean_comments(text: str) -> str:
-    """Strip Lean `--` line comments and nested `/- ... -/` block comments while preserving newlines."""
-    if "--" not in text and "/-" not in text:
-        return text
-    out: list[str] = []
-    pos = 0
-    depth = 0
-    n = len(text)
-    while pos < n:
-        if depth == 0:
-            m = _LEAN_COMMENT_OUTSIDE_RE.search(text, pos)
-            if not m:
-                out.append(text[pos:])
-                break
-            out.append(text[pos : m.start()])
-            if m.group(0) == "--":
-                nl = text.find("\n", m.end())
-                if nl == -1:
-                    break
-                pos = nl
-            else:
-                depth = 1
-                pos = m.end()
-        else:
-            m = _LEAN_COMMENT_INSIDE_RE.search(text, pos)
-            if not m:
-                out.append("\n" * text.count("\n", pos))
-                break
-            out.append("\n" * text.count("\n", pos, m.start()))
-            if m.group(0) == "/-":
-                depth += 1
-            else:
-                depth -= 1
-                if depth == 0:
-                    out.append(" ")
-            pos = m.end()
-    return "".join(out)
+ENTRY_PATH_RE = re.compile(r"^lean/Conjectures(?:/[A-Z][A-Za-z0-9_]*){2,6}\.lean$")
+BUNDLE_PATH_RE = re.compile(r"^lean/Conjectures/[A-Z][A-Za-z0-9_]*/[A-Z][A-Za-z0-9_]*(?:/[A-Z][A-Za-z0-9_]*)*\.lean$")
 INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
-_B, _A = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
-FORBIDDEN_RE = re.compile("".join([
-    r'"|[«»]|simproc|builtin_|native|bv_decide|ofReduce|reduceNat|reduceBool',
-    "|" + _B + r"(Lean|System|IO|Elab|Meta|Lake|FS|Process|EIO)" + _A,
-    r"|_root_" + _A + r"|RealWorld|BaseIO|include_str|notation|[A-Za-z0-9_]%|polyrith|initialize|run_cmd|run_tac|run_elab|run_meta|by_elab",
-    "|" + _B + r"elab|" + _B + r"macro|" + _B + "syntax" + _A + "|" + _B + "attribute" + _A,
-    "|" + _B + "axiom" + _A + "|" + _B + "opaque" + _A + r"|unsafe|" + _B + "partial" + _A + r"|sorry|" + _B + "admit" + _A,
-    r"|#[a-z_][a-z_]{2,}|implemented_by|extern",
-    r"|`\([a-z]+\||\$\(|%\[|@\[|register_|declare_|lcProof|lcUnreachable|" + _B + "infix|" + _B + "prefix" + _A + "|" + _B + "postfix" + _A,
-    r"|set_option|binder_predicate|unif_hint|^\s*add_\w+|unseal|compile_inductive|irreducible_def",
-]))
+
+def _open_v3_json(req, timeout, *, submitting=False):
+    from .v3_control import ApiError, _json_object
+
+    try:
+        try:
+            response = urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout)
+        except urllib.error.HTTPError as err:
+            response = err
+        with response:
+            status = getattr(response, "status", 200)
+            headers = getattr(response, "headers", {}) or {}
+            return status, _json_object(response.read(), status, headers.get("Content-Encoding", ""))
+    except (ApiError, OSError, http.client.HTTPException) as exc:
+        detail = str(exc) if isinstance(exc, ApiError) else f"Connection failed ({type(exc).__name__})"
+        token = (req.get_header("Authorization") or "").removeprefix("Bearer ")
+        if token:
+            detail = detail.replace(token, "[hidden]")
+        if submitting and (not isinstance(exc, ApiError) or exc.code == "invalid_response" or exc.status >= 500):
+            detail += " Check submission status before trying again."
+        raise SystemExit(f"v3 request failed: {detail}") from None
 
 
 def _http_json(
@@ -128,59 +81,7 @@ def _http_json(
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         hdrs.setdefault("Content-Type", "application/json")
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=timeout) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        raw = err.read(8192).decode("utf-8", errors="replace")
-        try:
-            detail = json.loads(raw)
-        except ValueError:
-            detail = raw
-        raise SystemExit(f"HTTP {err.code} from {method} {url}: {detail}") from None
-
-
-def read_proof_source(path: Path) -> dict[str, bytes]:
-    """Read a .tar.gz / .tgz / .zip archive or a directory into sorted {relpath: bytes}."""
-    if not path.exists():
-        raise SystemExit(f"Source path does not exist: {path}")
-    files: dict[str, bytes] = {}
-    if path.is_dir():
-        root = path.resolve()
-        for item in sorted(path.rglob("*.lean")):
-            if item.is_symlink() or not item.resolve().is_relative_to(root):
-                raise SystemExit(f"Symlink or path outside source directory: {item}")
-            if item.is_file():
-                rel = item.relative_to(path).as_posix()
-                files[rel] = item.read_bytes()
-        if not files:
-            raise SystemExit(f"No .lean files found under directory: {path}")
-        return dict(sorted(files.items()))
-
-    name = path.name.lower()
-    if name.endswith(".zip"):
-        with zipfile.ZipFile(path, "r") as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                rel = info.filename.replace("\\", "/").lstrip("./")
-                files[rel] = zf.read(info.filename)
-    elif name.endswith((".tar.gz", ".tgz")):
-        with tarfile.open(path, "r:gz") as tf:
-            for m in tf:
-                if m.isdir():
-                    continue
-                if not m.isfile() or m.issym() or m.islnk():
-                    raise SystemExit(f"Unsupported non-regular tar entry: {m.name!r}")
-                rel = m.name.replace("\\", "/")
-                while rel.startswith("./"):
-                    rel = rel[2:]
-                f = tf.extractfile(m)
-                assert f is not None
-                files[rel] = f.read()
-    else:
-        raise SystemExit("Source must be a directory or .tar.gz / .tgz / .zip archive")
-    return dict(sorted(files.items()))
+    return _open_v3_json(req, timeout)
 
 
 def detect_entry(files: dict[str, bytes], explicit_entry: str | None = None) -> str:
@@ -190,9 +91,13 @@ def detect_entry(files: dict[str, bytes], explicit_entry: str | None = None) -> 
             raise SystemExit(f"Explicit entry file not found in archive: {explicit_entry}")
         return explicit_entry
     candidates = [p for p in files if ENTRY_PATH_RE.fullmatch(p)]
-    if len(candidates) != 1:
-        raise SystemExit(f"Could not uniquely infer entry file (candidates={candidates}); pass --entry-file")
-    return candidates[0]
+    # Every helper must be under the entry stem. A nested helper may itself
+    # match the server's two-to-six-component proof module pattern.
+    if candidates:
+        entry = min(candidates, key=lambda p: p.count("/"))
+        if all(p == entry or p.startswith(entry[:-5] + "/") for p in candidates):
+            return entry
+    raise SystemExit(f"Could not uniquely infer entry file (candidates={candidates[:5]}); pass --entry-file")
 
 
 def infer_gap_id(module: str, problem: str) -> str | None:
@@ -208,15 +113,24 @@ def validate_bundle(
     entry: str,
     expected_statement: str | None = None,
     *,
+    kind: str = "prove",
     max_file_bytes: int = MAX_FILE_BYTES,
     max_bundle_files: int = MAX_BUNDLE_FILES,
     max_bundle_bytes: int = MAX_BUNDLE_BYTES,
     max_subdir_depth: int = MAX_SUBDIR_DEPTH,
+    task_imports=None,
+    verified_modules=(),
+    import_prefixes=BASE_IMPORTS,
 ) -> tuple[list[dict[str, Any]], str]:
     """Validate bundle structure, static Lean guards, statement match, and import DAG."""
     errors: list[str] = []
+    if entry not in files or not ENTRY_PATH_RE.fullmatch(entry):
+        errors.append(f"missing or invalid entry file: {entry}")
     if not 1 <= len(files) <= max_bundle_files:
         errors.append(f"file count {len(files)} outside 1..{max_bundle_files}")
+    collision = case_collision_path(files)
+    if collision is not None:
+        errors.append(f"case-insensitive path collision between {collision[0]!r} and {collision[1]!r}")
     prefix = entry[:-5] + "/"
     total = 0
     manifest: list[dict[str, Any]] = []
@@ -224,6 +138,7 @@ def validate_bundle(
     entry_mod = mod_of(entry)
     sub_mods = {mod_of(p): p for p in files}
     imports_map: dict[str, list[str]] = {}
+    allowed = set(task_imports or ())
 
     for rel in sorted(files):
         raw = files[rel]
@@ -247,72 +162,27 @@ def validate_bundle(
             continue
         if "\x00" in text:
             errors.append(f"{rel}: contains NUL byte")
-        if CONTROL_RE.search(text.replace("\r\n", "").replace("\n", "")):
+        if "\r" in text:
+            errors.append(f"{rel}: use LF line endings only (found CRLF or bare CR)")
+        elif CONTROL_RE.search(text.replace("\n", "")):
             errors.append(f"{rel}: contains control char")
         if INVISIBLE_RE.search(text):
             errors.append(f"{rel}: contains invisible/bidi char")
 
-        lines = [ln.rstrip("\r") for ln in text.split("\n")]
-        imps: list[str] = []
-        idx = 0
-        while idx < len(lines):
-            ln = lines[idx]
-            if ln.strip() == "":
-                idx += 1
-                continue
-            mt = IMPORT_LINE_RE.match(ln)
-            if not mt:
-                break
-            imps.append(mt.group(1))
-            idx += 1
-        imports_map[mod_of(rel)] = imps
+        imports, header_errors = parse_import_header(text)
+        errors.extend(f"{rel}:{number}: {message}" for number, message in header_errors)
+        imports_map[mod_of(rel)] = [mod for _, mod in imports]
+        if task_imports is not None:
+            for number, mod in imports:
+                if not import_allowed(mod, task_imports=allowed, bundle_modules=sub_mods,
+                                      verified_modules=verified_modules, prefixes=import_prefixes):
+                    errors.append(f"{rel}:{number}: import {mod!r} is not allowed")
 
-        for k in range(idx, len(lines)):
-            if AFTER_IMPORT_RE.search(lines[k]):
-                errors.append(f"{rel}:{k + 1}: word 'import' after import header")
-
-        theorems = 0
-        max_hb_count = 0
-        for k, ln in enumerate(lines, 1):
-            for opt_m in LIMIT_OPT_RE.finditer(ln):
-                opt_name = opt_m.group(1)
-                opt_val = int(opt_m.group(2))
-                lo, hi = SET_OPTION_BOUNDS[opt_name]
-                if opt_val < lo or opt_val > hi:
-                    errors.append(
-                        f"{rel}:{k}: set_option {opt_name} {opt_val} in is out of allowed range [{lo}, {hi}]"
-                    )
-                if opt_name == "maxHeartbeats":
-                    max_hb_count += 1
-            cleaned = SIMP_ATTR_RE.sub("", LIMIT_OPT_RE.sub("", ln))
-            bad = FORBIDDEN_RE.search(cleaned)
-            if bad:
-                errors.append(f"{rel}:{k}: forbidden token {bad.group(0)!r}")
-            if rel == entry:
-                dm = THM_DECL_RE.match(ln)
-                if dm:
-                    nm = re.match(r"^[A-Za-z][A-Za-z0-9_.]*", ln[dm.end():])
-                    if nm and (nm.group(0) == entry_mod or entry_mod.endswith("." + nm.group(0))):
-                        theorems += 1
-        if len(raw) <= MAX_FILE_BYTES and max_hb_count > MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE:
-            errors.append(
-                f"{rel}: contains {max_hb_count} set_option maxHeartbeats lines "
-                f"(max {MAX_HEARTBEATS_OPTION_OCCURRENCES_PER_FILE})"
-            )
-        if ("interval_cases" in text or "fin_cases" in text) and "decide" in text:
-            stripped = _strip_lean_comments(text)
-            bomb = TACTIC_BOMB_RE.search(stripped)
-            if bomb:
-                line_no = stripped[: bomb.start()].count("\n") + 1
-                errors.append(
-                    f"{rel}:{line_no}: disallowed proof-bomb pattern 'interval_cases/fin_cases <;> try decide' "
-                    "(without +kernel): filter invalid cases first (e.g. omega/norm_num) or use 'decide +kernel'"
-                )
+        errors.extend(check_source_guards(text, len(raw), label=rel, max_file_bytes=max_file_bytes))
         if rel == entry:
-            if theorems == 0:
-                errors.append(f"{rel}: missing theorem {entry_mod}")
-            if expected_statement and expected_statement not in text:
-                errors.append(f"{rel}: frozen statement text not found verbatim in entry file")
+            message = theorem_target_error(text, entry_mod, expected_statement, kind, strict=True)
+            if message:
+                errors.append(f"{rel}: {message}")
 
     if len(manifest) > 1 and manifest[0]["path"] != entry:
         errors.append(f"entry file {entry} must sort first (got {manifest[0]['path']})")
@@ -364,8 +234,8 @@ def _resolve_handle(explicit: str | None) -> str:
         return explicit.strip()
     try:
         return authenticated_login()
-    except SystemExit:
-        raise SystemExit("Pass --handle <github_login> or sign in with `gh auth login`.") from None
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        raise SystemExit("Pass --handle LOGIN or sign in with GitHub CLI (gh auth login).") from None
 
 
 def _state_file_for(source_path: Path, gap_id: str, kind: str = "prove") -> Path:
@@ -374,74 +244,148 @@ def _state_file_for(source_path: Path, gap_id: str, kind: str = "prove") -> Path
     return base_dir / f".submit-state-{gap_id}{suffix}.json"
 
 
-def submit_gap_archive(args: Any) -> int:
-    """Execute the `submit-gap` subcommand for archive/directory proof or refutation submission."""
-    source: Path = args.archive
-    kind: str = getattr(args, "kind", "prove") or "prove"
-    files = read_proof_source(source)
-    entry = detect_entry(files, args.entry_file)
-    module = entry.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
-    gap_id = args.gap or (infer_gap_id(module, args.problem) if kind == "prove" else None)
-    if not gap_id:
-        hint = " (required for --kind refute)" if kind == "refute" else ""
-        raise SystemExit(f"Could not infer gap ID from {module}; pass --gap <ID>{hint}")
+def _load_state(path: Path, gap_id: str, kind: str, problem: str | None, handle: str | None = None) -> dict:
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise SystemExit(f"No saved Desk receipt at {path}. Check the source location, --gap and --kind. "
+                         "For a v3 submission use v3 status SUBMISSION_ID.") from None
+    except (OSError, ValueError):
+        raise SystemExit(f"Cannot read the submission receipt at {path}. Keep it for recovery.") from None
+    if not isinstance(state, dict) or not isinstance(state.get("token"), str) or not state["token"]:
+        raise SystemExit(f"Invalid submission receipt at {path}. Keep it for recovery.")
+    saved_problem = state.get("problem")
+    if saved_problem is not None and (not isinstance(saved_problem, str)
+                                      or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", saved_problem)):
+        raise SystemExit(f"Invalid problem in receipt at {path}. Keep it for recovery.")
+    problem = problem or saved_problem
+    for key, value in (("site", SITE), ("problem", problem), ("gap", gap_id), ("kind", kind)):
+        if key in state and state[key] != value:
+            raise SystemExit(f"Receipt {key} does not match this request. Check GOLDBACH_SITE, --problem, --gap and --kind.")
+    if handle and state.get("handle") and str(state["handle"]).casefold() != handle.strip().casefold():
+        raise SystemExit(f"Receipt at {path} belongs to another account. Use the original handle "
+                         "or a separate source folder for a new submission.")
+    return state
 
-    problem = infer_problem_for_gap(gap_id, args.problem)
-    prefix = "" if problem == "goldbach" else f"/problems/{problem}"
-    state_file = _state_file_for(source, gap_id, kind)
 
-    if args.status:
-        if not state_file.is_file():
-            raise SystemExit(f"No saved submission state at {state_file}")
-        st = json.loads(state_file.read_text(encoding="utf-8"))
-        info = desk("status", {}, token=st["token"], problem=problem)
-        print(json.dumps(info, indent=2, ensure_ascii=False))
-        return 0
+def _archive_target(gap_id, kind, problem, v3_token):
+    """Check the same target that will receive the files, including v3 refutations."""
+    if v3_token:
+        headers = {"Authorization": f"Bearer {v3_token.strip()}"}
+        _, prep = _http_json("POST", f"{SITE}/api/v1/prepare", body={"task_id": gap_id, "kind": kind},
+                             headers=headers)
+        from .v3_control import validate_prepared_target
 
-    if getattr(args, "cancel", False):
-        if not state_file.is_file():
-            raise SystemExit(f"No saved submission state at {state_file}")
-        st = json.loads(state_file.read_text(encoding="utf-8"))
-        handle = _resolve_handle(args.handle or st.get("handle"))
-        auth_pass = ensure_contributor_pass(problem, handle)
-        info = desk("cancel", {"gap": gap_id, "reason": "abandoned"}, token=st["token"], problem=problem, auth_pass=auth_pass)
-        st["cancelled"] = True
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        print(json.dumps(info, indent=2, ensure_ascii=False))
-        return 0
-
-    live_gap = None
-    if kind == "refute":
-        try:
-            prep_live = desk("prepare-task", {"gap": gap_id, "kind": "refute"}, problem=problem)
-            live_gap = prep_live.get("gap")
-        except BaseException as exc:
-            print(f"Warning: could not fetch prepare-task for refute ({exc})", file=sys.stderr)
-        if live_gap and not args.v3_token and (live_gap.get("module") != module or live_gap.get("file") != entry):
-            raise SystemExit(
-                f"Desk refute target mismatch: expected {live_gap.get('module')} ({live_gap.get('file')}), "
-                f"got {module} ({entry})"
-            )
+        gap = validate_prepared_target(prep, gap_id, kind)
+        problem = problem or gap.get("desk")
+        if (not isinstance(problem, str) or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", problem)
+                or gap.get("desk", problem) != problem):
+            raise SystemExit(f"Task belongs to another desk. Check --problem {gap.get('desk')}.")
     else:
-        try:
-            _, td = _http_json("GET", f"{SITE}{prefix}/api/desk/task?{urllib.parse.urlencode({'module': module})}")
-            live_gap = td.get("gap")
-        except SystemExit as exc:
-            print(f"Warning: could not fetch /api/desk/task ({exc})", file=sys.stderr)
+        prep = desk("prepare-task", {"gap": gap_id, "kind": kind}, problem=problem)
+        gap = prep.get("gap")
+    if (not isinstance(gap, dict) or gap.get("id") != gap_id or prep.get("kind", kind) != kind
+            or not isinstance(gap.get("statement"), str) or not gap["statement"].strip()
+            or not isinstance(gap.get("file"), str) or not isinstance(gap.get("module"), str)
+            or not isinstance(gap.get("imports", []), list)
+            or not all(isinstance(name, str) and name for name in gap.get("imports", []))
+            or gap.get("desk", problem) != problem):
+        raise SystemExit("Invalid or mismatched frozen task. Check --gap, --kind and --problem before retrying.")
+    if gap.get("claims_closed") or gap.get("status", "open") != "open":
+        raise SystemExit("task_closed: this task no longer accepts submissions. Refresh the task list.")
+    return gap
 
+
+def _status_command(source, gap_id, kind, problem):
+    return cli_command("submit", str(source.absolute()), "--gap", gap_id, "--problem", problem, "--kind", kind, "--status")
+
+
+def submit_gap_archive(args: Any) -> int:
+    """Handle a path submission. A receipt lookup never needs proof contents when --gap is given."""
+    source: Path = args.archive
+    kind = args.kind
+    lookup = args.status or args.cancel
+    gap_id = args.gap
+    files = None
+    if not gap_id:
+        if kind == "refute":
+            raise SystemExit("--gap ID is required for --kind refute")
+        # v3 size limits are account-specific and arrive after target discovery.
+        names = read_proof_source(source, explicit_entry=args.entry_file, names_only=bool(args.v3_token or lookup))
+        entry = detect_entry(names, args.entry_file)
+        if not args.v3_token:
+            files = names
+        module = entry.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+        gap_id = infer_gap_id(module, args.problem or "goldbach")
+        if not gap_id:
+            raise SystemExit(f"Could not infer gap ID from {module}. Pass --gap ID and --problem DESK.")
+
+    state_file = _state_file_for(source, gap_id, kind)
+    if lookup:
+        st = _load_state(state_file, gap_id, kind, args.problem, args.handle)
+        problem = infer_problem_for_gap(gap_id, args.problem or st.get("problem"))
+        if args.status:
+            info = desk("status", {}, token=st["token"], problem=problem)
+        else:
+            handle = _resolve_handle(args.handle or st.get("handle"))
+            auth_pass = ensure_contributor_pass(problem, handle)
+            info = desk("cancel", {"gap": gap_id, "reason": "abandoned"}, token=st["token"],
+                        problem=problem, auth_pass=auth_pass)
+            st["cancelled"] = True
+            st.pop("pending_direct", None)
+            save(state_file, st)
+        print(json.dumps(info, indent=2, ensure_ascii=False))
+        return 0
+
+    if not source.exists():
+        raise SystemExit(f"Source path does not exist: {source}")
+    problem = (infer_problem_for_gap(gap_id, args.problem, fallback=None) if args.v3_token
+               else resolve_task_problem(gap_id, args.problem))
+    live_gap = _archive_target(gap_id, kind, problem, args.v3_token)
+    problem = problem or live_gap["desk"]
     policy = {}
+    tar_snapshot = None
     if args.v3_token:
         _, policy = _http_json(
             "GET", f"{SITE}/api/v1/policy", headers={"Authorization": f"Bearer {args.v3_token.strip()}"}
         )
+        if (not args.dry_run and not submission_telemetry(args) and source.is_file()
+                and not source.is_symlink() and source.name.lower().endswith((".tar.gz", ".tgz"))):
+            # Use the very same compressed bytes for validation and transmission.
+            limit = policy_limit(policy, "max_bundle_archive_bytes", 24 * 1024 * 1024)
+            try:
+                with source.open("rb") as stream:
+                    tar_snapshot = stream.read(min(source.stat().st_size, limit) + 1)
+            except OSError as exc:
+                raise SystemExit(f"Cannot read proof source {source}: {exc}") from None
+            if len(tar_snapshot) > limit:
+                raise SystemExit(f"Compressed archive exceeds {limit} bytes.")
+    explicit_entry = args.entry_file
+    if files is None:
+        # A standalone file may have been saved as proof.lean outside the project.
+        if source.is_file() and source.suffix.lower() == ".lean" and "lean/Conjectures/" not in source.resolve().as_posix():
+            explicit_entry = explicit_entry or live_gap["file"]
+        files = read_proof_source(source, explicit_entry=explicit_entry, policy=policy, tar_bytes=tar_snapshot)
+    entry = detect_entry(files, explicit_entry)
+    module = entry.removeprefix("lean/").removesuffix(".lean").replace("/", ".")
+    if live_gap["module"] != module or live_gap["file"] != entry:
+        raise SystemExit(f"{'v3' if args.v3_token else 'Desk'} {kind} target mismatch: "
+                         f"expected {live_gap['module']} ({live_gap['file']}), got {module} ({entry})")
+
+    from .v3_control import Client, VerifiedModules
+
     manifest, source_sha256 = validate_bundle(
         files,
         entry,
-        expected_statement=live_gap["statement"] if live_gap else None,
-        max_file_bytes=int(policy.get("max_file_bytes", MAX_FILE_BYTES)),
-        max_bundle_files=int(policy.get("max_bundle_files", MAX_BUNDLE_FILES)),
-        max_bundle_bytes=int(policy.get("max_bundle_bytes", MAX_BUNDLE_BYTES)),
-        max_subdir_depth=int(policy.get("max_subdir_depth", MAX_SUBDIR_DEPTH)),
+        expected_statement=live_gap["statement"],
+        kind=kind,
+        task_imports=live_gap.get("imports") or [],
+        verified_modules=VerifiedModules(Client(SITE)),
+        import_prefixes=policy.get("always_allowed_import_prefixes") or BASE_IMPORTS,
+        max_file_bytes=policy_limit(policy, "max_file_bytes", MAX_FILE_BYTES),
+        max_bundle_files=policy_limit(policy, "max_bundle_files", MAX_BUNDLE_FILES),
+        max_bundle_bytes=policy_limit(policy, "max_bundle_bytes", MAX_BUNDLE_BYTES),
+        max_subdir_depth=policy_limit(policy, "max_subdir_depth", MAX_SUBDIR_DEPTH, minimum=0),
     )
     gbdl_bytes = pack_gbdl_v2(manifest, files)
     summary: dict[str, Any] = {
@@ -454,8 +398,10 @@ def submit_gap_archive(args: Any) -> int:
         "uncompressed_bytes": sum(x["bytes"] for x in manifest),
         "gbdl_v2_gzip_bytes": len(gbdl_bytes),
         "source_sha256": source_sha256,
-        "live_claims_closed": live_gap.get("claims_closed") if live_gap else None,
-        "statement_matched": bool(live_gap),
+        "problem": problem,
+        "live_claims_closed": live_gap.get("claims_closed", False),
+        "statement_matched": True,
+        "statement_check": "template_text",
     }
 
     if getattr(args, "leck", False):
@@ -473,7 +419,7 @@ def submit_gap_archive(args: Any) -> int:
             lean_dir=lean_dir,
             module=module,
             theorem=module,
-            expected_statement=live_gap["statement"] if live_gap else None,
+            expected_statement=live_gap["statement"],
             kind=kind,
             jobs=int(getattr(args, "leck_jobs", 1) or 1),
             threads=int(getattr(args, "leck_threads", 1) or 1),
@@ -516,7 +462,7 @@ def submit_gap_archive(args: Any) -> int:
             content_type = "application/json"
         else:
             url += "?" + urllib.parse.urlencode(metadata)
-            payload = source.read_bytes() if (source.is_file() and source.name.lower().endswith((".tar.gz", ".tgz"))) else gbdl_bytes
+            payload = tar_snapshot if tar_snapshot is not None else gbdl_bytes
             content_type = "application/gzip"
         req = urllib.request.Request(
             url,
@@ -528,70 +474,48 @@ def submit_gap_archive(args: Any) -> int:
                 "Content-Length": str(len(payload)),
             },
         )
-        try:
-            with urllib.request.build_opener(NoRedirect()).open(req, timeout=180) as resp:
-                print(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as err:
-            raise SystemExit(f"v3 submit failed ({err.code}): {err.read(8192).decode('utf-8', 'replace')}") from None
+        from .v3_control import validate_submission_receipt
+
+        _, receipt = _open_v3_json(req, 180, submitting=True)
+        sub_id = validate_submission_receipt(receipt)
+        base = urllib.parse.urlsplit(SITE)
+        flags = () if (base.username or base.password or base.query or base.fragment) else ("--url", SITE)
+        status_cmd = cli_command("v3", *flags, "status", sub_id)
+        print(json.dumps({**receipt, "status_cmd": status_cmd}, ensure_ascii=False, indent=2))
         return 0
 
     handle = _resolve_handle(args.handle)
+    prior = _load_state(state_file, gap_id, kind, problem, handle) if state_file.is_file() else None
     auth_pass = ensure_contributor_pass(problem, handle)
-    prep = desk("prepare-task", {"gap": gap_id, "kind": kind}, problem=problem)
-    gap = prep["gap"]
-    if gap["module"] != module or gap["file"] != entry:
-        raise SystemExit(f"Desk task mismatch: expected {module}/{entry}, got {gap['module']}/{gap['file']}")
-
-    replace_flag = bool(getattr(args, "replace", False))
-    replaced_submission_id: str | None = None
-    if state_file.is_file():
-        st = json.loads(state_file.read_text(encoding="utf-8"))
+    status_cmd = _status_command(source, gap_id, kind, problem)
+    metadata = {
+        "site": SITE,
+        "problem": problem,
+        "gap": gap_id,
+        "kind": kind,
+        "module": module,
+        "handle": handle,
+        "source_sha256": source_sha256,
+        "compile_profile": compile_profile,
+    }
+    if prior is not None:
+        st = prior
         need_fresh_token = (
-            replace_flag
+            bool(getattr(args, "replace", False))
             or bool(st.get("cancelled"))
-            or (
-                bool(st.get("uploaded"))
-                and (
-                    st.get("source_sha256") != source_sha256
-                    or st.get("compile_profile", "auto") != compile_profile
-                )
-            )
+            or st.get("compile_profile", "auto") != compile_profile
+            or (bool(st.get("uploaded")) and st.get("source_sha256") != source_sha256)
         )
-        if need_fresh_token:
-            replaced_submission_id = st.get("submission_id")
-            token = secrets.token_urlsafe(32)
-            st = {
-                "token": token,
-                "gap": gap_id,
-                "kind": kind,
-                "module": module,
-                "handle": handle,
-                "source_sha256": source_sha256,
-                "compile_profile": compile_profile,
-                "uploaded": False,
-            }
-            state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        else:
-            token = st["token"]
     else:
-        token = secrets.token_urlsafe(32)
-        st = {
-            "token": token,
-            "gap": gap_id,
-            "kind": kind,
-            "module": module,
-            "handle": handle,
-            "source_sha256": source_sha256,
-            "compile_profile": compile_profile,
-            "uploaded": False,
-        }
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+        st = {**metadata, "token": secrets.token_urlsafe(32), "uploaded": False}
+        save(state_file, st)
+        need_fresh_token = False
 
     body: dict[str, Any] = {
         "gap": gap_id,
         "kind": kind,
         "module": module,
-        "statement_sha256": hashlib.sha256(gap["statement"].encode("utf-8")).hexdigest(),
+        "statement_sha256": hashlib.sha256(live_gap["statement"].encode("utf-8")).hexdigest(),
         "source_sha256": source_sha256,
         "kproof_sha256": None,
         "agent": {
@@ -606,74 +530,26 @@ def submit_gap_archive(args: Any) -> int:
     if compile_profile != "auto":
         body["compile_profile"] = compile_profile
 
-    try:
-        receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
-    except DeskRefusal as refusal:
-        if refusal.reason not in ("submission_key_conflict", "lease_completed", "lease_released", "lease_expired"):
-            raise
-        # Rotate to a fresh token automatically (handles legacy state files or prior completed/in-flight submissions)
-        replaced_submission_id = st.get("submission_id")
-        token = secrets.token_urlsafe(32)
-        st = {
-            "token": token,
-            "gap": gap_id,
-            "kind": kind,
-            "module": module,
-            "handle": handle,
-            "source_sha256": source_sha256,
-            "compile_profile": compile_profile,
-            "uploaded": False,
-        }
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
+    token, receipt = register_direct(
+        state_file, st, body, problem=problem, handle=handle, replace=need_fresh_token,
+        register=lambda key: desk("submit-direct", body, token=key, problem=problem, auth_pass=auth_pass),
+    )
+    replaced_submission_id = st.get("submission_id") if token != st["token"] else None
+    st = {
+        **metadata, "token": token, "submission_id": receipt["submission_id"],
+        "uploaded": bool(receipt.get("already_received")),
+    }
+    save(state_file, st)
 
-    if receipt.get("already_received") and (replace_flag or st.get("compile_profile", "auto") != compile_profile):
-        replaced_submission_id = receipt.get("submission_id") or st.get("submission_id")
-        token = secrets.token_urlsafe(32)
-        st = {
-            "token": token,
-            "gap": gap_id,
-            "kind": kind,
-            "module": module,
-            "handle": handle,
-            "source_sha256": source_sha256,
-            "compile_profile": compile_profile,
-            "uploaded": False,
-        }
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        receipt = desk("submit-direct", body, token=token, problem=problem, auth_pass=auth_pass)
-
-    st["submission_id"] = receipt.get("submission_id")
-    st["source_sha256"] = source_sha256
-    st["compile_profile"] = compile_profile
-    state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-
-    if receipt.get("already_received"):
-        st["uploaded"] = True
-        state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
-        print(json.dumps({"already_received": True, **receipt}, indent=2, ensure_ascii=False))
+    if st["uploaded"]:
+        print(json.dumps({"already_received": True, **receipt, "status_cmd": status_cmd}, indent=2, ensure_ascii=False))
         return 0
 
-    put_req = urllib.request.Request(
-        receipt["upload_url"],
-        data=gbdl_bytes,
-        method="PUT",
-        headers={
-            "Content-Type": "application/gzip",
-            "Content-Length": str(len(gbdl_bytes)),
-            "X-Goldbach-Upload-Ticket": receipt["upload_ticket"],
-        },
-    )
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(put_req, timeout=300) as resp:
-            upload_res = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        raise SystemExit(f"Upload failed ({err.code}): {err.read(8192).decode('utf-8', 'replace')}") from None
+    upload_res = upload_private_bytes(receipt["upload_url"], receipt["upload_ticket"], gbdl_bytes)
 
     st["uploaded"] = True
-    state_file.write_text(json.dumps(st, indent=2), encoding="utf-8")
+    save(state_file, st)
 
-    kind_flag = f" --kind {kind}" if kind != "prove" else ""
     out_payload: dict[str, Any] = {
         "submitted": True,
         "gap": gap_id,
@@ -682,7 +558,7 @@ def submit_gap_archive(args: Any) -> int:
         "points_locked": receipt.get("points"),
         "compile_profile": compile_profile,
         "upload": upload_res,
-        "status_cmd": f"python goldbach_cli.py submit-gap {source} --gap {gap_id}{kind_flag} --status",
+        "status_cmd": status_cmd,
     }
     if replaced_submission_id:
         out_payload["replaced_submission_id"] = replaced_submission_id

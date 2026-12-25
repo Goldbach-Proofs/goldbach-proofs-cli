@@ -1,11 +1,11 @@
 """CLI 全局常量、路径解析、Git/gh 子进程封装与基础规范化。
 
 【设计意图】
-作为 `tools/cli/` 包的最底层零依赖模块（仅依赖 Python 标准库），为所有上层 CLI 模块提供统一常量、仓库根目录探测与本地租约读写能力，杜绝循环导入。
+作为 `goldbach_cli` 包的最底层零依赖模块（仅依赖 Python 标准库），为所有上层 CLI 模块提供统一常量、仓库根目录探测与本地租约读写能力，杜绝循环导入。
 
 【核心实现】
 - 定义 `HARNESS_NAMES`、`REPO`、`SITE`、`GAP_ID`、`LEASE_TOKEN`、`RELEASE_REASONS` 等协议常量。
-- `cli_repo_root()` 自动兼容「包内直接运行 (`tools/cli/`)」与「打包后单文件运行 (`tools/goldbach.py`)」两种路径层级。
+- `cli_repo_root()` 兼容当前独立仓库和旧版 `tools/cli/` 目录层级。
 - 提供 `command()`、`save()`、`load_lease()`、`current_branch()`、`authenticated_login()`、`infer_problem_for_gap()` 等共用基础函数。
 """
 
@@ -13,9 +13,54 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
+import time
 from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def utf8_stdio(*, read_stdin=False):
+    """Keep redirected CLI output and stdio JSON-RPC Unicode on Windows."""
+    streams = (sys.stdout, sys.stderr, sys.stdin) if read_stdin else (sys.stdout, sys.stderr)
+    for stream in streams:
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def cli_command(*arguments: str) -> str:
+    """Render a follow-up command for POSIX shells or PowerShell."""
+    launcher = Path(sys.argv[0]) if sys.argv else None
+    if launcher and launcher.name.lower() in {"goldbach-cli", "goldbach-cli.exe"}:
+        args = ["goldbach-cli"]
+    else:
+        # A source checkout may be separate from the workspace holding the proof.
+        args = [sys.executable or "python"]
+        if launcher and launcher.name == "goldbach_cli.py":
+            args.append(str(launcher.absolute()))
+        else:
+            args.extend(["-m", "goldbach_cli"])
+    args.extend(arguments)
+    if os.name == "nt":
+        def quote(arg):
+            return arg if re.fullmatch(r"[a-zA-Z0-9_.-]+", arg) else "'" + arg.replace("'", "''") + "'"
+
+        return ("" if args[0] == "goldbach-cli" else "& ") + " ".join(map(quote, args))
+    return shlex.join(args)
+
+
+def site_name(value):
+    """Avoid printing user info, query strings or custom paths in diagnostics."""
+    try:
+        url = urlsplit(value)
+        if not url.hostname or url.scheme not in ("http", "https"):
+            return "invalid"
+        host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+        return f"{url.scheme}://{host}" + (f":{url.port}" if url.port else "")
+    except (ValueError, TypeError):
+        return "invalid"
 
 
 def cli_repo_root():
@@ -89,7 +134,8 @@ COMPILE_PROFILES = (
 REPO = "CGandGameEngineLearner/goldbach-proofs"
 
 
-SITE = os.environ.get("GOLDBACH_SITE", "https://www.movan.tech/goldbach").rstrip("/")
+DEFAULT_SITE = "https://www.goldbach.tech"
+SITE = os.environ.get("GOLDBACH_SITE", "").strip().rstrip("/") or DEFAULT_SITE
 
 
 GAP_ID = re.compile(r"L-[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -145,9 +191,25 @@ def save(path, state):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(state, stream)
-        os.replace(temporary, path)
+        # A transient Windows sharing violation can occur just after the previous
+        # write. Retry only the local rename, never an associated network action.
+        for delay in (0.01, 0.03, 0.09, 0.27, None):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def check_lease_site(state):
+    # Older receipts predate the site field. Keep them readable in existing checkouts.
+    if isinstance(state, dict) and state.get("site", SITE) != SITE:
+        raise SystemExit("This checkout has a receipt for another site. Restore its GOLDBACH_SITE "
+                         "or use a separate proof checkout.")
 
 
 def load_lease(path):
@@ -157,14 +219,16 @@ def load_lease(path):
     except (OSError, ValueError) as error:
         why = f"{type(error).__name__}: {error}"
     else:
-        if isinstance(state, dict) and {"token", "gap"} <= set(state):
+        if (isinstance(state, dict) and isinstance(state.get("token"), str) and state["token"]
+                and isinstance(state.get("gap"), dict)):
+            check_lease_site(state)
             return state
         why = "it is missing the token/gap fields"
     raise SystemExit(
         f"The local lease file {path} cannot be used ({why}).\n"
         "It records the token of an unsubmitted claim, so keep it if you can repair it.\n"
         "Otherwise delete the file and return the orphaned lease with:\n"
-        "  python tools/goldbach.py release --recover"
+        f"  {cli_command()} release --recover"
     )
 
 
@@ -192,27 +256,49 @@ def current_branch():
 
 
 def authenticated_login():
-    return command("gh", "api", "user", "--jq", ".login")
+    args = ("gh", "api", "user", "--jq", ".login")
+    try:
+        return command(*args)
+    except subprocess.CalledProcessError as error:
+        # Retry only this read-only GET if the connection closed before a reply.
+        stderr = error.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", "replace")
+        if error.returncode != 1 or not re.fullmatch(r'Get "[^"\r\n]+": (?:unexpected )?EOF', stderr.strip()):
+            raise
+        return command(*args)
 
 
-def infer_problem_for_gap(requested, problem):
+def workspace_gaps(*, include_goldbach=True):
+    """Read catalogue files in the proof checkout, independently of the CLI install."""
+    current = Path.cwd()
+    root = next((p for p in (current, *current.parents) if (p / ".git").exists()), current)
+    for name in (("gaps", "problems") if include_goldbach else ("problems",)):
+        try:
+            document = json.loads((root / "research" / (name + ".json")).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        records = {"goldbach": document} if name == "gaps" else document
+        for slug, config in records.items():
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug) or not isinstance(config, dict):
+                continue
+            if isinstance(config.get("gaps"), list):
+                for task in config["gaps"]:
+                    if isinstance(task, dict):
+                        yield slug, task
+
+
+def infer_problem_for_gap(requested, problem, *, fallback="goldbach"):
     if problem is not None:
         return problem
     if not requested or requested.startswith("L-goldbach-"):
         return "goldbach"
-    generated = re.fullmatch(r"L-([a-z]+(?:-[a-z]+)*)-cut-[0-9a-f]{24}", requested)
+    generated = re.fullmatch(r"L-([a-z0-9]+(?:-[a-z0-9]+)*)-cut-[0-9a-f]{24}", requested)
     if generated:
         return generated[1]
-    problems_file = cli_repo_root() / "research" / "problems.json"
-    if problems_file.is_file():
-        try:
-            problems = json.loads(problems_file.read_text(encoding="utf-8"))
-            for slug, config in problems.items():
-                if any(task["id"] == requested for task in config.get("gaps", ())):
-                    return slug
-        except (OSError, ValueError):
-            pass
-    return "goldbach"
+    return next((slug for slug, task in workspace_gaps(include_goldbach=False) if task.get("id") == requested), fallback)
 
 
 TELEMETRY_FIELDS = ("reasoning_effort", "token_usage", "task_time_ms")

@@ -1,0 +1,51 @@
+name: Prompt Behavioral A/B Eval (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Git ref for baseline SKILL.md"
+        required: false
+        default: "main"
+      model:
+        description: "OpenAI-compatible model ID"
+        required: false
+        default: "gpt-4o-mini"
+      trials:
+        description: "Trials per arm (baseline vs candidate)"
+        required: false
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  behavior-ab-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Extract baseline SKILL.md
+        run: git show "origin/${{ inputs.base_ref }}:.agents/skills/goldbach-cli/SKILL.md" > /tmp/baseline_skill.md
+      - name: Run behavioral A/B benchmark
+        env:
+          EVAL_API_KEY: ${{ secrets.EVAL_API_KEY }}
+          EVAL_API_BASE: ${{ vars.EVAL_API_BASE || 'https://api.openai.com/v1' }}
+        run: |
+          python evals/behavior_eval.py \
+            --baseline /tmp/baseline_skill.md \
+            --candidate .agents/skills/goldbach-cli/SKILL.md \
+            --model "${{ inputs.model }}" \
+            --trials "${{ inputs.trials }}" \
+            --summary-out "$GITHUB_STEP_SUMMARY" \
+            --json-out /tmp/behavior_eval_result.json
+      - name: Upload eval JSON artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: behavior-eval-result
+          path: /tmp/behavior_eval_result.json

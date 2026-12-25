@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 import time
-from typing import Callable
+from collections.abc import Callable
 
 from . import config
 from .config import _RETRYABLE_STATUS, infer_problem_for_gap, save, user_display_report_store_path
@@ -413,15 +413,16 @@ def run_heartbeat_loop(
     auth_pass_fn: Callable[[], str],
     interval: int = DEFAULT_HEARTBEAT_INTERVAL,
     worker_argv: list[str] | None = None,
+    replace_lease_id: int | None = None,
     auto_replace: bool = True,
     max_ticks: int | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int:
     """Keep a display report alive with automatic recovery across transient outages and 410s."""
     cadence = max(MIN_HEARTBEAT_INTERVAL, min(MAX_HEARTBEAT_INTERVAL, int(interval)))
+    auth_pass = auth_pass_fn()
     worker = subprocess.Popen(worker_argv) if worker_argv else None
     emit_stdout = worker is None
-    auth_pass = auth_pass_fn()
     current_lease_id: int | None = None
     consecutive_errors = 0
     ticks = 0
@@ -451,7 +452,9 @@ def run_heartbeat_loop(
                         handle=handle,
                         auth_pass=auth_pass,
                         auto_replace=auto_replace,
+                        replace_lease_id=replace_lease_id,
                     )
+                    replace_lease_id = None
                 else:
                     res = renew_task_report(
                         current_lease_id,
@@ -489,14 +492,34 @@ def run_heartbeat_loop(
                     if worker is not None:
                         return worker.wait()
                     raise
-                elif refusal.status in _RETRYABLE_STATUS or refusal.status == 410:
+                elif refusal.status == 410:
+                    # Drop the dead lease ID so the next tick re-registers instead of
+                    # repeatedly sending a retired lease_id to display-renew.
+                    current_lease_id = None
                     consecutive_errors += 1
                     delay = min(cadence, 10 * (2 ** min(consecutive_errors - 1, 2)))
+                    print(
+                        f"Note: {refusal}; resetting lease and retrying heartbeat in {delay}s.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                elif refusal.status in _RETRYABLE_STATUS:
+                    consecutive_errors += 1
+                    base_delay = min(cadence, 10 * (2 ** min(consecutive_errors - 1, 2)))
+                    retry_after = getattr(refusal, "retry_after", None)
+                    delay = max(base_delay, retry_after) if isinstance(retry_after, (int, float)) and retry_after > 0 else base_delay
                     print(
                         f"Note: {refusal}; retrying heartbeat in {delay}s.",
                         file=sys.stderr,
                         flush=True,
                     )
+                elif 400 <= refusal.status < 500:
+                    # Non-retryable client error (e.g. repeated 401, 409 conflict, 422):
+                    # stop instead of looping indefinitely every 15s.
+                    print(refusal, file=sys.stderr, flush=True)
+                    if worker is not None:
+                        return worker.wait()
+                    raise
                 else:
                     consecutive_errors += 1
                     delay = min(cadence, 15)
