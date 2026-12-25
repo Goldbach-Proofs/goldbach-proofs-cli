@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 from .config import SITE
-from .http_auth import NoRedirect, _desk_response, _error_json, staging_auth_header
+from .http_auth import NoRedirect, _desk_response, _read_error_json, staging_auth_header
 
 
 _GUARD_BOUND_L = r"(?<![A-Za-z0-9_])"
@@ -457,6 +457,9 @@ def write_bundle_gzip(dest_gz, lean_bytes, *, files=(), sources=None):
             gz.write(struct.pack("<I", 0))
 
 
+_UPLOAD_ERROR_READ_LIMIT = 64 * 1024
+
+
 def upload_private_bundle(upload_url, upload_ticket, bundle_gz_path):
     with bundle_gz_path.open("rb") as body:
         return upload_private_bytes(upload_url, upload_ticket, body, size=bundle_gz_path.stat().st_size)
@@ -487,10 +490,16 @@ def upload_private_bytes(upload_url, upload_ticket, body, *, size=None):
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=300) as response:
             return _desk_response("upload", response)
     except urllib.error.HTTPError as error:
-        body = _error_json(error, 64 * 1024)
+        body, truncated = _read_error_json(error, _UPLOAD_ERROR_READ_LIMIT)
         detail = body.get("error", "upload_failed") if body is not None else None
         if not isinstance(detail, str):
-            detail = f"HTTP {error.code}"
+            if truncated:
+                detail = (
+                    f"HTTP {error.code} (error response exceeded "
+                    f"{_UPLOAD_ERROR_READ_LIMIT // 1024} KiB and was truncated)"
+                )
+            else:
+                detail = f"HTTP {error.code}"
         if detail == "static_guard_failed":
             message = body.get("message")
             if not isinstance(message, str) or not message.strip():

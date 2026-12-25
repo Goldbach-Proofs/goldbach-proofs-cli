@@ -121,14 +121,28 @@ def _read_decoded(response, limit=None):
     return raw
 
 
-def _error_json(error, limit=8192):
-    """Consume and close refused requests even on proxy pages and broken gzip."""
+def _read_error_json(error, limit=8192):
+    """Consume and close refused requests, also reporting when the body exceeds limit."""
     with error:
         try:
-            value = json.loads(_read_decoded(error, limit))
+            raw = error.read(limit + 1)
+            if len(raw) > limit:
+                return None, True
+            if raw and (getattr(error, "headers", None) or {}).get("Content-Encoding", "").strip().lower() == "gzip":
+                try:
+                    raw = gzip.decompress(raw)
+                except OSError:
+                    pass
+            value = json.loads(raw)
         except (ValueError, EOFError, OSError, http.client.HTTPException, zlib.error, RecursionError):
-            return None
-        return value if isinstance(value, dict) else None
+            return None, False
+        return (value if isinstance(value, dict) else None), False
+
+
+def _error_json(error, limit=8192):
+    """Consume and close refused requests even on proxy pages and broken gzip."""
+    body, _ = _read_error_json(error, limit)
+    return body
 
 
 def _desk_response(action, response):
