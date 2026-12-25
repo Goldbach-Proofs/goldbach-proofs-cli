@@ -168,6 +168,12 @@ goldbach-cli rate L-erdos-example --stars 5 --feedback "题意清晰" --dry-run
 
 宿主找不到命令时，把 `command` 换成安装后的绝对路径，或设置 `command` 为 `goldbach-cli`、`args` 为 `["mcp"]`。单独在终端运行 `mcp` 时会等候标准输入。它不会弹出交互界面。支持 Streamable HTTP 的宿主也可直接连接远程端点 `POST https://www.goldbach.tech/api/v1/mcp`（使用 `X-Goldbach-Auth` 或 `Authorization: Bearer` 鉴权）。宿主没有暴露对应工具时，查看 CLI 的 `--help`。
 
+### 挑战题分流
+
+内联建题用 `v3 task add --challenge-only`。使用 `--file` 或本地 MCP `goldbach_publish_tasks` 时，在每道相关题目中填写 JSON 布尔值 `challenge_only`。获授权后，`v3 task update ID --challenge-only` 立即开启限制，`--no-challenge-only` 解除限制。本地 MCP `goldbach_update_task` 接受同一布尔字段。改题时省略该字段会保留原值。
+
+混合列表仍展示挑战题，自动领取和候选名单领取会排除它们。目标题看板另按 `role=target` 筛选。开放目标题请遵循 [Research Loop 发布审核](.agents/skills/goldbach-research-loop/references/first-challenge.md)。
+
 ## 5. 账号、读写权限和常见误用
 
 | 使用场景 | 站点与身份 | 如何确认 |

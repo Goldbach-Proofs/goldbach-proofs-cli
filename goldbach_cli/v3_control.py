@@ -937,7 +937,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
     client = build_client(args)
     if args.file:
         if any((args.id, args.route, args.statement, args.zh, args.en, args.brief_zh, args.brief_en, args.source,
-                args.program, args.depends_on, args.imports, args.role)):
+                args.program, args.depends_on, args.imports, args.role, args.challenge_only)):
             raise SystemExit("Do not combine --file with individual task fields. Edit the file or omit --file.")
         payload = read_json_file(args.file)
         if isinstance(payload, list):
@@ -978,6 +978,7 @@ def cmd_task_add(args: argparse.Namespace) -> None:
             "depends_on": [x.strip() for x in (args.depends_on or "").split(",") if x.strip()],
             "imports": [x.strip() for x in (args.imports or "").split(",") if x.strip()],
             **({"role": args.role} if getattr(args, "role", None) else {}),
+            **({"challenge_only": True} if args.challenge_only else {}),
             **({"points_base": args.points_base} if args.points_base is not None else {}),
         }
 
@@ -1036,6 +1037,8 @@ def cmd_task_update(args: argparse.Namespace) -> None:
         patch["depends_on"] = [x.strip() for x in args.depends_on.split(",") if x.strip()]
     if args.role is not None:
         patch["role"] = args.role
+    if args.challenge_only is not None:
+        patch["challenge_only"] = args.challenge_only
     if args.source is not None:
         patch["source"] = args.source
     if args.points_base is not None:
@@ -1484,6 +1487,8 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tadd.add_argument("--depends-on", default="")
     p_tadd.add_argument("--imports", default="")
     p_tadd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
+    p_tadd.add_argument("--challenge-only", action="store_true",
+                        help="Require explicit ID selection for this inline task (use challenge_only in --file)")
     p_tadd.add_argument(
         "--points-base",
         type=int,
@@ -1502,6 +1507,11 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tupd.add_argument("--imports")
     p_tupd.add_argument("--depends-on")
     p_tupd.add_argument("--role", choices=("lemma", "target", "conditional", "endpoint"))
+    challenges = p_tupd.add_mutually_exclusive_group()
+    challenges.add_argument("--challenge-only", action="store_true", default=None,
+                            help="Exclude from automatic and shortlist claims, keeping explicit ID selection")
+    challenges.add_argument("--no-challenge-only", dest="challenge_only", action="store_false",
+                            help="Clear the challenge-only restriction without changing the role")
     p_tupd.add_argument("--source")
     p_tupd.add_argument("--points-base", type=int, help="Update initial points base on an open task (admin, 1..100000)")
     p_tupd.set_defaults(func=cmd_task_update)
