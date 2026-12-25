@@ -197,7 +197,10 @@ class ProofGuardTests(unittest.TestCase):
             file = root / ENTRY
             file.parent.mkdir(parents=True)
             args = ["goldbach_cli.py", "leck", "check", MODULE, "--project", str(root / "lean"), "--no-expect"]
-            for body, diagnostic in (("decide +native", "native"), ("let x := i%p", "surrounded by spaces")):
+            for body, diagnostic in (
+                ("decide +native", "native"), ("let x := i%p", "surrounded by spaces"),
+                ("#T", "#"), ("-- import-graph", "import"),
+            ):
                 file.write_text(f"theorem {MODULE} : True := by\n  {body}\n", encoding="utf-8")
                 with patch("sys.argv", args), self.assertRaisesRegex(SystemExit, f"Alternative.lean:2: .*{diagnostic}"):
                     entrypoint.main()
