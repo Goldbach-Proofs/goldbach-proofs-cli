@@ -367,7 +367,7 @@ def check_one(body, base, task, record, root, commit, now):
                         or detail["band"] != band):
                     raise ValueError("bilingual text/rubric binding incomplete")
             if name == "track_b_routing":
-                from challenge_routing import check_review, reject_unreviewed_observations
+                from challenge_routing import check_review, check_manual_review
                 routing = check.get("routing")
                 if isinstance(routing, dict) and "mode" in routing:
                     check_review(check, content, body, base.rstrip("/"), task["desk"], authors, now)
@@ -377,7 +377,7 @@ def check_one(body, base, task, record, root, commit, now):
                         or any(routing.get(k) != "PASS" for k in ROUTING_CHECKS)):
                     raise ValueError("same-desk dynamic research pool behavior not proved")
                 else:
-                    reject_unreviewed_observations(content)
+                    check_manual_review(check, content, base.rstrip("/"), task["desk"], authors)
             if name == "authorization":
                 authorization = check.get("authorization")
                 action = "commit" if commit else "preview"
@@ -394,7 +394,7 @@ def check_one(body, base, task, record, root, commit, now):
     return errors
 
 
-def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, before_send=False):
+def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, on_commit=None):
     """Legacy MOLS-only diagnostics by default. CLI and both clients check every row."""
     desk, tasks = split(body)
     targets = tasks if all_desks else [t for t in tasks if is_mols(t, desk)]
@@ -432,16 +432,21 @@ def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, b
             validate_dependencies(tasks)
             if any(t.get("role") == "target" for t in tasks):
                 from challenge_routing import guard_batch
-                guard_batch(body, base, doc, commit and before_send)
+                plan = guard_batch(body, base, doc)
+                if commit and plan and on_commit:
+                    on_commit(plan)
         except (OSError, ValueError) as exc:
             result["batch"] = [str(exc)]
     return result
 
 
-def enforce(body, base, commit, review_path=None, *, before_send=False):
-    bad = issues(body, base, commit, review_path, all_desks=True, before_send=before_send)
+def enforce(body, base, commit, review_path=None):
+    """Return an optional deployment check for the caller to run just before sending."""
+    plans = []
+    bad = issues(body, base, commit, review_path, all_desks=True, on_commit=plans.append)
     if bad:
         raise ValueError("Release blocked (no task request sent): " + json.dumps(bad, ensure_ascii=False))
+    return plans[0] if plans else None
 
 
 ROUTING_CHECKS = ("research_opt_in", "ordinary_recommendation_excluded",

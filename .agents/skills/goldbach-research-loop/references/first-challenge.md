@@ -38,7 +38,7 @@
 python scripts/desk_api.py routing --desk collatz --first batch.json --collector YOUR_NAME --contract contract.json --out observation.json
 ```
 
-脚本核对 `GET /api/v1/policy` 的版本和已公开的分流能力（如有），以完整分页区分空台 `EMPTY_DESK` 与已有普通题的 `NO_VISIBLE_CHALLENGE`。读不全、标志缺失、已有挑战或台名不符时停止。契约与分流观察的有效期最长 24 小时。若已有公开开放的动态目标，改用第 3 步的 `--verify` 读取已有目标的原始请求，使用回读文件作为新批次的分流证据。
+脚本要求 `GET /health` 返回 `status=ok`，且 `site_revision` 与 `contract_revision` 完全相同。目录的 `catalogue_revision` 无法标识服务端代码。脚本还会核对 `GET /api/v1/policy` 的版本和已公开的分流能力（如有），以完整分页区分空台 `EMPTY_DESK` 与已有普通题的 `NO_VISIBLE_CHALLENGE`。读不全、标志缺失、已有挑战或台名不符时停止。契约与分流观察的有效期最长 24 小时。若已有公开开放的动态目标，改用第 3 步的 `--verify` 读取已有目标的原始请求，使用回读文件作为新批次的分流证据。
 
 ## 2. 独立审核后绑定批次
 
@@ -63,6 +63,8 @@ python scripts/mols_release_gate.py template batch.json --routing observation.js
 
 两份本机附件会以路径及文件哈希绑定到各目标题。继续完成其余审核，设置 `GOLDBACH_RELEASE_REVIEW` 并按 [发布流程](../SKILL.md) 分别申请预演、正式发布授权。预演必须精确回显每道题的 ID、冻结声明摘要、角色、挑战标志和其余请求字段。排队回执不能代替预演或正式验收。
 
+旧版 v3.4 人工审核记录必须保留四项检查、对应站点和版本的动态台证据以及具名独立复核报告。报告须指明目标台并引用证据及所附同台观察的哈希。历史同台材料可用文件名、版本、缩写摘要定位，所有原始附件仍须完整 SHA-256 校验。只填四项 PASS、只有空列表、缺少附件或审核人员不独立时，重新按上面流程取证。不要修改旧记录补签。
+
 ## 3. 正式发布后立即只读复核
 
 确认原作业完成并通过后对原批次执行。先前的名单、其他批次或只看第一页都不能验收。
@@ -71,7 +73,9 @@ python scripts/mols_release_gate.py template batch.json --routing observation.js
 python scripts/desk_api.py routing --desk collatz --verify batch.json --collector YOUR_NAME --contract contract.json --out readback.json
 ```
 
-逐题核对 v1 详情、完整默认列表、服务端普通题过滤结果及带 `focus` 的公开目标题看板。遇到缓存延迟、断网或缺项时先查原作业与题号，等待后使用新输出路径重试只读核验，不重发。
+逐题核对 v1 详情、完整默认列表、服务端普通题过滤结果及带 `focus` 的公开目标题看板。回读文件保存列表数量、每题身份与状态、列表和看板中的可见性及响应摘要。遇到缓存延迟、断网或缺项时先查原作业与题号，等待后使用新输出路径重试只读核验，不重发。
+
+使用 `--first` 或 `--verify` 证据时，两个客户端在正式发题前都会匿名复查 `/health` 的部署版本。版本不符或站点不可用时先暂停。部署版本改变后重新取证、复核和预演。
 
 两个发布脚本在首批正式请求发出前都会为站点和研究台保存本机待核对标记。仅离线检查和预演不会写标记。下一批 Track B 须等原批次的回读成功保存，普通题不受影响。状态目录为 `$XDG_STATE_HOME/goldbach-research-loop`，未设置时使用 `~/.local/state/goldbach-research-loop`。多人或多机协作须协调同一发布端并交接待核验状态。若正式请求被明确拒绝，先由维护者核对原作业及全部题号，保留拒绝证据并归档对应待核对标记。结果不明时保持 HOLD。
 

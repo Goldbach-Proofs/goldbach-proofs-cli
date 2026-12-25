@@ -1,10 +1,14 @@
-"""Read-only challenge observations. Release approval is a separate, named review."""
+"""Read-only challenge observations and the local first-release hold."""
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
+from urllib.request import Request
 
+from desk_response import read_text
 import mols_release_gate as gate
 from parent_target import routing_observation
 
@@ -68,6 +72,11 @@ def check_desk(call, desk):
             and profile.get("visibility") == "public", "expected a public dynamic desk")
 
 
+def check_deployment(health, revision):
+    require(isinstance(health, dict) and health.get("status") == "ok"
+            and health.get("site_revision") == revision, "deployment does not match the attested build")
+
+
 def verify_public(call, fetch, desk, ids, expected=None):
     mixed, all_pages = fetch(None, desk=desk)
     ordinary, filtered = fetch(None, desk=desk, exclude_challenges=True)
@@ -90,8 +99,11 @@ def verify_public(call, fetch, desk, ids, expected=None):
         require(any(isinstance(r, dict) and r.get("id") == tid and r.get("role") == "target"
                     and r.get("challenge_only") is True for r in board.get("gaps", [])),
                 f"{tid}: missing from public target board")
-        receipts[tid] = {"detail": gate.digest(detail), "board": gate.digest(board)}
-    return dict(desk=desk, mixed=gate.digest(mixed), ordinary=gate.digest(ordinary), targets=receipts)
+        receipts[tid] = {k: detail[k] for k in ("id", "role", "challenge_only", "origin", "status", "visibility")}
+        receipts[tid].update(detail=gate.digest(detail), board=gate.digest(board),
+                             in_mixed=tid in mixed, in_ordinary=tid in ordinary, on_board=True)
+    return dict(desk=desk, mixed=gate.digest(mixed), ordinary=gate.digest(ordinary),
+                mixed_count=len(mixed), ordinary_count=len(ordinary), targets=receipts)
 
 
 def collect(args, base, call, fetch):
@@ -108,6 +120,8 @@ def collect(args, base, call, fetch):
         require(not pending.with_suffix(".verified").exists(), "first batch already verified")
     contract = gate.load(args.contract)
     validate_contract(contract, base, desk, datetime.now(timezone.utc))
+    health = get_json(call, "/health")
+    check_deployment(health, contract["contract_revision"])
     check_desk(call, desk)
     policy = get_json(call, "/api/v1/policy")
     require(policy.get("policy_version") == contract["policy_version"], "policy version mismatch")
@@ -122,7 +136,7 @@ def collect(args, base, call, fetch):
     require(obs["observation"] != "INCOMPLETE", "incomplete full desk baseline")
     obs.update(schema="challenge-routing-v1", base=base, mode="first" if args.first else "verified",
                collector=args.collector, request_sha256=gate.digest(body), policy_sha256=gate.digest(policy),
-               contract=contract, target_ids=sorted(t["id"] for t in batch))
+               site_revision=health["site_revision"], contract=contract, target_ids=sorted(t["id"] for t in batch))
     if args.first:
         require(obs["observation"] in ("EMPTY_DESK", "NO_VISIBLE_CHALLENGE")
                 and not rows.keys() & set(obs["target_ids"]), "already visible, inspect IDs and use --verify")
@@ -147,26 +161,53 @@ def pending_file(base, desk):
     return root / "goldbach-research-loop" / (gate.digest([base.rstrip("/"), desk]) + ".pending")
 
 
-def guard_batch(body, base, review, reserve):
-    """Reserve once before a real first POST, including ambiguous network outcomes."""
+@dataclass(frozen=True)
+class SendPlan:
+    base: str
+    revision: str
+    marker: Path
+    first: bool
+    request_sha256: str
+
+    def before_send(self, open_url):
+        """Pin the deployment immediately before POST, without sending credentials to /health."""
+        url = self.base.rstrip("/") + "/health"
+        try:
+            with open_url(Request(url, headers={"Accept": "application/json"}), timeout=30) as response:
+                require(response.status == 200 and getattr(response, "url", url) == url,
+                        "invalid deployment response")
+                check_deployment(json.loads(read_text(response), object_pairs_hook=gate.unique), self.revision)
+        except (OSError, HTTPException, ValueError, EOFError) as exc:
+            raise ValueError("Cannot confirm deployment. Recheck /health and the release evidence.") from exc
+        if self.first:
+            try:
+                self.marker.parent.mkdir(parents=True, exist_ok=True)
+                with self.marker.open("x", encoding="utf-8") as pending:
+                    pending.write(self.request_sha256)
+            except OSError as exc:
+                raise ValueError("Cannot reserve first batch. Check pending readback state.") from exc
+
+
+def guard_batch(body, base, review):
+    """Validate without writing state. Reserve only at the actual commit boundary."""
     rows = [r for r in gate.split(body)[1] if r.get("role") == "target"]
     if not rows:
         return
-    first = []
+    observations = set()
+    modes = set()
     for row in rows:
         check = review["tasks"][row["id"]]["gates"]["track_b_routing"]
-        if check["routing"].get("mode") == "first":
-            first.append(check["evidence"][0]["sha256"])
+        modes.add(check["routing"].get("mode"))
+        observations.add(check["evidence"][0]["sha256"])
         require(not pending_file(base, row["desk"]).exists(), "readback pending: run routing --verify on original batch")
+    if modes == {None}:
+        return
+    require(len(modes) == len(observations) == 1, "all targets in this batch need the same observation")
+    first = "first" in modes
+    path = pending_file(base, rows[0]["desk"])
     if first:
-        require(len(set(first)) == 1 and len(first) == len(rows),
-                "all targets in a first batch need the same observation")
-        path = pending_file(base, rows[0]["desk"])
         require(not path.with_suffix(".verified").exists(), "first batch already verified, use its readback")
-        if reserve:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("x", encoding="utf-8") as pending:
-                pending.write(gate.digest(body))
+    return SendPlan(base, check["routing"]["contract_revision"], path, first, gate.digest(body))
 
 
 def acknowledge(proof):
@@ -177,24 +218,69 @@ def acknowledge(proof):
         path.replace(path.with_suffix(".verified"))
 
 
-def reject_unreviewed_observations(content):
-    """Legacy manual same-desk evidence may not relabel automated UNKNOWNs as signed checks."""
-    for raw in content:
+def check_manual_review(check, content, base, desk, authors):
+    """Keep established v3.4 reports that independently cite the attached evidence by hash."""
+    reviewer = check["reviewer"]
+    require(reviewer.strip().casefold().lstrip("@") not in {a.strip().casefold().lstrip("@") for a in authors},
+            "routing reviewer must be independent of the authors")
+    sources, observations = {}, set()
+    revision = check["routing"]["contract_revision"]
+    for item, raw in zip(check["evidence"], content):
         try:
-            doc = json.loads(raw)
+            doc = json.loads(raw, object_pairs_hook=gate.unique)
         except (UnicodeError, ValueError):
             continue
-        if isinstance(doc, dict) and (doc.get("schema") == "challenge-routing-v1"
-                                      or doc.get("track_b_routing") == "UNKNOWN"):
-            raise ValueError("bind the observation and reviewer approval using --routing and --approval")
+        if not isinstance(doc, dict):
+            continue
+        require(doc.get("schema") != "challenge-routing-v1", "use --routing and --approval")
+        if doc.get("track_b_routing") == "UNKNOWN":
+            check_coverage(doc, desk)
+            require(doc.get("desk") == desk and doc.get("observation") == "VISIBLE_CHALLENGES"
+                    and doc.get("visible_challenge_ids") and doc.get("public_challenge_metadata_ok", True) is True,
+                    "no positive control, use routing --first")
+            observations.add(gate.raw_hash(raw))
+        checks = doc.get("routing_checks")
+        same_desk = doc.get("desk") == desk
+        if (isinstance(checks, dict) and doc.get("base") == base and doc.get("cohort") == "dynamic"
+                and doc.get("contract_revision") == revision
+                and (same_desk or (doc.get("same_cohort_dynamic_parity") and doc.get("live_dynamic_positive_control")))
+                and all(str(checks.get(k)).split(" ", 1)[0] == "PASS" for k in gate.ROUTING_CHECKS)):
+            sources[gate.raw_hash(raw)] = Path(item["path"]).name if same_desk else None
+
+    def cites(report, sha, filename):
+        # checked_file has already verified the full digest of every attachment.
+        # Older same-desk reports sometimes cite the file, revision and abbreviated SHA.
+        return sha.encode() in report or (filename and filename.encode() in report and revision.encode() in report
+                                          and (sha[:8] + "...").encode() in report)
+
+    require(sources and any(reviewer.encode() in raw and desk.encode() in raw
+                            and all(h.encode() in raw for h in observations)
+                            and all(cites(raw, h, name) for h, name in sources.items()) for raw in content),
+            "need a reviewer report citing deployment and observation hashes, or use --routing and --approval")
 
 
 def check_readback(receipt, desk, ids):
     require(isinstance(receipt, dict) and receipt.get("desk") == desk
             and valid_hash(receipt.get("mixed")) and valid_hash(receipt.get("ordinary"))
+            and type(receipt.get("mixed_count")) is int and type(receipt.get("ordinary_count")) is int
+            and receipt["mixed_count"] >= receipt["ordinary_count"] + len(ids) >= len(ids)
             and isinstance(receipt.get("targets"), dict) and set(receipt["targets"]) == set(ids)
             and all(isinstance(r, dict) and valid_hash(r.get("detail")) and valid_hash(r.get("board"))
-                    for r in receipt["targets"].values()), "missing or partial target readback")
+                    and r.get("id") == tid and r.get("role") == "target" and r.get("challenge_only") is True
+                    and r.get("origin") == "dynamic" and r.get("status") == "open" and r.get("visibility") == "public"
+                    and r.get("in_mixed") is True and r.get("in_ordinary") is False and r.get("on_board") is True
+                    for tid, r in receipt["targets"].items()), "missing or partial target readback")
+
+
+def check_coverage(obs, desk):
+    coverage = obs.get("coverage")
+    require(isinstance(coverage, dict) and coverage.get("complete") is True and coverage.get("summary") is False
+            and coverage.get("desk") == desk and coverage.get("status_filter") == "all"
+            and coverage.get("query") is None and coverage.get("shortfalls") == []
+            and type(coverage.get("collected")) is int and coverage["collected"] >= 0
+            and type(coverage.get("api_total")) is int and coverage["api_total"] == coverage["collected"]
+            and obs.get("missing_flag_count") == 0, "need complete unfiltered all-status coverage")
+    return coverage
 
 
 def check_review(check, content, body, base, desk, authors, now):
@@ -209,6 +295,7 @@ def check_review(check, content, body, base, desk, authors, now):
             "wrong or incomplete site/desk observation")
     contract = obs.get("contract")
     validate_contract(contract, base, desk, now)
+    require(obs.get("site_revision") == contract["contract_revision"], "deployment revision mismatch")
     require(check["routing"] == dict(mode=obs.get("mode"), desk=desk, cohort="dynamic",
                                      contract_revision=contract["contract_revision"]),
             "routing mode or contract revision mismatch")
@@ -222,13 +309,7 @@ def check_review(check, content, body, base, desk, authors, now):
     norm = lambda s: s.strip().casefold().lstrip("@")
     require(norm(check["reviewer"]) and norm(check["reviewer"]) not in {
         norm(a) for a in [obs["collector"], *authors]}, "routing reviewer must be independent of collector and authors")
-    coverage = obs.get("coverage")
-    require(isinstance(coverage, dict) and coverage.get("complete") is True and coverage.get("summary") is False
-            and coverage.get("desk") == desk and coverage.get("status_filter") == "all"
-            and coverage.get("query") is None and coverage.get("shortfalls") == []
-            and type(coverage.get("collected")) is int and coverage["collected"] >= 0
-            and coverage.get("api_total") == coverage["collected"] and obs.get("missing_flag_count") == 0,
-            "need complete unfiltered all-status coverage")
+    coverage = check_coverage(obs, desk)
     ids = obs.get("target_ids")
     require(isinstance(ids, list) and ids and all(gate.present(tid) for tid in ids)
             and len(ids) == len(set(ids)), "missing or repeated target IDs")

@@ -35,9 +35,10 @@ def call(method, path, body=None, dry_run=False, retries=4, tok=None):
     """
     is_task, query_preview = release_gate.request_path(path)
     method = method.upper()
+    plan = None
     if method == "POST" and is_task:
         try:
-            release_gate.enforce(body, desk_auth.require_base(), not (dry_run or query_preview))
+            plan = release_gate.enforce(body, desk_auth.require_base(), not (dry_run or query_preview))
         except ValueError as err:
             return -1, str(err)
     url = desk_auth.require_base() + path
@@ -57,9 +58,9 @@ def call(method, path, body=None, dry_run=False, retries=4, tok=None):
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    if method == "POST" and is_task and not (dry_run or query_preview):
+    if plan:
         try:
-            release_gate.enforce(body, desk_auth.require_base(), True, before_send=True)
+            plan.before_send(urllib.request.urlopen)
         except ValueError as err:
             return -1, str(err)
     delay = 4.0
@@ -327,7 +328,7 @@ def _parser():
             p.add_argument("--status", choices=("all", "open", "proved", "refuted", "closed"),
                            default="open" if name == "tasks" else "all")
             p.add_argument("--limit", type=int, default=PAGE, help="page size, not a total cap (1..50)")
-            p.add_argument("--summary", action="store_true", help="allow pages up to 200, omitting full statements and challenge flags")
+            p.add_argument("--summary", action="store_true", help="allow pages up to 200, omitting full statements")
         if name == "catalogue":
             p.add_argument("--full", action="store_true")
             p.add_argument("--proved", action="store_true")

@@ -5,6 +5,8 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -47,13 +49,16 @@ class CommandCase(unittest.TestCase):
         self.calls = []
         self.out = self.root / "routing.json"
         self.policy = {"policy_version": "v3.2"}
+        self.health = {"status": "ok", "site_revision": self.contract["contract_revision"]}
 
     def respond(self, method, path):
         self.assertEqual(method, "GET")
         self.calls.append(path)
         url = urlsplit(path)
         q = parse_qs(url.query)
-        if url.path == "/api/v1/policy":
+        if url.path == "/health":
+            data = self.health
+        elif url.path == "/api/v1/policy":
             data = self.policy
         elif url.path.startswith("/api/v1/desks/"):
             data = dict(slug=url.path.split("/")[-1], visibility="public", origin="dynamic")
@@ -113,7 +118,15 @@ class RoutingReads(CommandCase):
         self.assertEqual(self.run_command("--verify"), 0)
         self.assertIn("/api/v1/tasks/L-collatz-main", self.calls)
         self.assertTrue(any("exclude_challenges=1" in path for path in self.calls))
-        self.assertFalse(gate.load(self.out)["claim_checked"])
+        doc = gate.load(self.out)
+        self.assertFalse(doc["claim_checked"])
+        self.assertEqual(doc["site_revision"], self.health["site_revision"])
+        receipt = doc["readback"]
+        self.assertEqual((receipt["mixed_count"], receipt["ordinary_count"]), (1, 0))
+        target = receipt["targets"][self.t["id"]]
+        self.assertTrue(target["in_mixed"] and target["on_board"] and target["challenge_only"])
+        self.assertFalse(target["in_ordinary"])
+        self.assertNotIn("statement", target)
 
     def test_cross_desk_control_needs_explicit_same_deployment_scope_and_live_checks(self):
         self.publish(desk="other", id="L-other-public")
@@ -141,6 +154,9 @@ class RoutingReads(CommandCase):
         self.assertFalse(self.out.exists())
 
     def test_live_contract_drift_and_bad_flags_prevent_first_release(self):
+        self.health["site_revision"] = "c" * 40
+        self.assertEqual(self.run_command(), 1)
+        self.health["site_revision"] = self.contract["contract_revision"]
         self.policy["challenge_routing"] = {"contract_revision": "a" * 40}
         self.assertEqual(self.run_command(), 1)
         self.policy.pop("challenge_routing")
@@ -183,6 +199,34 @@ class ReleasePath(CommandCase):
         with self.assertRaisesRegex(ValueError, "challenge_only"):
             gate.enforce(self.batch, samples.BASE, True)
 
+    def test_ordinary_only_desk_template_preview_commit_and_tampered_evidence(self):
+        self.rows = [dict(self.t, id="L-collatz-existing", role="lemma", challenge_only=False)]
+        self.attach()
+        script = [sys.executable, "-B", "-X", "utf8", gate.__file__]
+        args = [str(self.release.payload), "--base", samples.BASE]
+        template = subprocess.check_output([*script, "template", *args, "--routing", str(self.out),
+                                            "--approval", str(self.approval)])
+        bound = json.loads(template)["tasks"][self.t["id"]]["gates"]
+        self.assertEqual(bound["track_b_routing"], self.gates["track_b_routing"])
+        self.assertEqual(bound["authorization"]["status"], "UNKNOWN")
+        for mode in ("preview", "commit"):
+            result = subprocess.check_output([*script, mode, *args, "--review", str(self.release.file)])
+            self.assertEqual(json.loads(result)["status"], "PASS")
+        obs = gate.load(self.out)
+        obs["coverage"]["complete"] = False
+        samples.write(self.out, obs)
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            gate.enforce(self.batch, samples.BASE, True)
+
+    def test_health_timeout_before_send_leaves_no_reservation(self):
+        self.attach()
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("unavailable")) as send:
+            code, error = desk_api.call("POST", "/api/v1/tasks", self.batch, tok="fixture")
+            self.assertEqual(code, -1)
+            self.assertIn("deployment", error)
+            self.assertEqual(send.call_args.args[0].get_method(), "GET")
+        gate.enforce(self.batch, samples.BASE, True)
+
     def test_collector_cannot_sign_for_reviewer_or_swap_in_an_earlier_decision(self):
         for i, changed in enumerate(({"reviewer": " @coordinator"}, {"reviewer": "SyntheticAuthor"},
                                      {"request_sha256": "0" * 64}, {"observation_sha256": "1" * 64},
@@ -200,7 +244,8 @@ class ReleasePath(CommandCase):
                 (self.release.root / "preview.json").read_bytes())):
             client.request("tasks?dry_run=1", self.batch)
         gate.enforce(self.batch, samples.BASE, False)
-        with patch.object(client.opener, "open", side_effect=TimeoutError("lost receipt")):
+        health = samples.Response(json.dumps(self.health).encode())
+        with patch.object(client.opener, "open", side_effect=[health, TimeoutError("lost receipt")]):
             with self.assertRaises(TimeoutError):
                 client.request("tasks", self.batch)
         with patch("urllib.request.urlopen", side_effect=AssertionError("unexpected HTTP")):
@@ -216,13 +261,31 @@ class ReleasePath(CommandCase):
         self.assertEqual(self.run_command("--verify"), 1)
         self.assertFalse(self.out.exists())
 
+    def test_deployment_change_between_review_and_commit_blocks_before_post(self):
+        self.attach()
+        def changed(req, **kw):
+            self.assertEqual(req.get_method(), "GET")
+            self.assertEqual(req.full_url, samples.BASE + "/health")
+            self.assertFalse(req.has_header("Authorization"))
+            return samples.Response(json.dumps({"status": "ok", "site_revision": "f" * 40}).encode())
+        with patch("urllib.request.urlopen", side_effect=changed):
+            code, error = desk_api.call("POST", "/api/v1/tasks", self.batch, tok="fixture")
+            self.assertEqual(code, -1)
+            self.assertIn("deployment", error)
+        client = samples.publisher.Client(samples.BASE, token="fixture")
+        with patch.object(client.opener, "open", side_effect=changed):
+            with self.assertRaisesRegex(samples.publisher.PublishError, "deployment"):
+                client.request("tasks", self.batch)
+        gate.enforce(self.batch, samples.BASE, False)
+
     def test_first_commit_blocks_both_clients_until_exact_saved_readback(self):
         self.attach()
         gate.enforce(self.batch, samples.BASE, True)  # offline checks never reserve a desk
         response = samples.Response(b'{"status":"checking","job_id":"fixture"}')
-        with patch("urllib.request.urlopen", return_value=response) as send:
+        health = samples.Response(json.dumps(self.health).encode())
+        with patch("urllib.request.urlopen", side_effect=[health, response]) as send:
             self.assertEqual(desk_api.call("POST", "/api/v1/tasks", self.batch, tok="fixture")[0], 200)
-            send.assert_called_once()
+            self.assertEqual([c.args[0].get_method() for c in send.call_args_list], ["GET", "POST"])
         client = samples.publisher.Client(samples.BASE, token="fixture")
         with patch.object(client.opener, "open", side_effect=AssertionError("unexpected HTTP")):
             with self.assertRaisesRegex(samples.publisher.PublishError, "readback pending"):
@@ -255,3 +318,32 @@ class ReleasePath(CommandCase):
         self.release.save(self.review, self.batch)
         with self.assertRaisesRegex(ValueError, "track_b_routing"):
             gate.enforce(self.batch, samples.BASE, True)
+
+    def test_legacy_observation_alone_or_an_unrelated_report_cannot_certify_routing(self):
+        check = self.gates["track_b_routing"]
+        observation = self.release.root / "visible.json"
+        samples.write(observation, dict(observation="VISIBLE_CHALLENGES", desk="collatz",
+                                        visible_challenge_ids=["L-collatz-old"], track_b_routing="UNKNOWN"))
+        check["evidence"] = [self.release.ref(observation), self.release.ref(self.release.note)]
+        self.release.save(self.review, self.batch)
+        with self.assertRaisesRegex(ValueError, "track_b_routing"):
+            gate.enforce(self.batch, samples.BASE, False)
+        check["evidence"] = [self.release.ref(self.release.note)]
+        self.release.save(self.review, self.batch)
+        with self.assertRaisesRegex(ValueError, "track_b_routing"):
+            gate.enforce(self.batch, samples.BASE, False)
+
+    def test_legacy_short_reference_requires_exact_filename_desk_revision_and_bound_bytes(self):
+        check = self.gates["track_b_routing"]
+        source, report = self.release.root / "contract.json", self.release.root / "reviewer.txt"
+        sha = self.release.ref(source)["sha256"]
+        ref = f"SyntheticReviewer collatz contract.json {sha[:8]}... synthetic-only"
+        for text in (ref.replace("contract.json", "wrong.json"), ref.replace("synthetic-only", "old"), ref):
+            report.write_text(text, encoding="utf-8")
+            check["evidence"] = [self.release.ref(source), self.release.ref(report)]
+            self.release.save(self.review, self.batch)
+            if text == ref:
+                gate.enforce(self.batch, samples.BASE, True)
+            else:
+                with self.assertRaisesRegex(ValueError, "track_b_routing"):
+                    gate.enforce(self.batch, samples.BASE, True)

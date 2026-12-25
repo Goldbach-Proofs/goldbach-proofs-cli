@@ -111,6 +111,11 @@ class Release(unittest.TestCase):
             gs["track_b_routing"]["routing"] = dict(desk=desk, cohort="dynamic",
                 contract_revision="synthetic-only", ordinary_recommendation_excluded="PASS",
                 ordinary_claim_excluded="PASS", dynamic_creation_supported="PASS", research_opt_in="PASS")
+            source, signoff = self.root / "contract.json", self.root / "reviewer.txt"
+            write(source, dict(base=BASE, desk=desk, cohort="dynamic", contract_revision="synthetic-only",
+                               routing_checks=dict.fromkeys(gate.ROUTING_CHECKS, "PASS")))
+            signoff.write_text(f"SyntheticReviewer {desk} {self.ref(source)['sha256']}", encoding="utf-8")
+            gs["track_b_routing"]["evidence"] = [self.ref(source), self.ref(signoff)]
         receipt = {"dry_run": True, "validated": 1, "tasks": [
             {**t, "statement_sha256": rec["statement_sha256"]}]}
         receipt_path = self.root / "preview.json"
