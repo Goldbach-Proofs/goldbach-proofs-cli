@@ -223,8 +223,11 @@ def main():
                          help="ordering within each readiness tier (default: points_desc)")
     listing.add_argument("--ready-only", action="store_true",
                          help="only include DAG-ready tasks whose prerequisites are all proved")
-    listing.add_argument("--include-challenges", action="store_true",
-                         help="include challenge_only open research problems in the listing")
+    challenges = listing.add_mutually_exclusive_group()
+    challenges.add_argument("--include-challenges", action="store_true", default=True,
+                            help="include challenge_only tasks alongside ordinary tasks (default)")
+    challenges.add_argument("--exclude-challenges", dest="include_challenges", action="store_false",
+                            help="list ordinary tasks only")
     listing_view = listing.add_mutually_exclusive_group()
     listing_view.add_argument("--compact", "--summary", action="store_true",
                               help="return only summary fields (automatic above 50 unless --full-statement)")
