@@ -41,19 +41,15 @@ The examples below use `goldbach-cli`. From source, substitute `python /absolute
 ## Get a proof ready
 
 1. For normal contributor access, sign in to GitHub CLI with `gh auth login --hostname github.com` if necessary. Run `goldbach-cli auth` and follow the device flow. A site-matched v3 credential can also read the task list. To list public desks from the terminal, run `goldbach-cli v3 desk list --json`.
-2. If you have a task ID, skip both lists and prepare that task. Otherwise, start with ordinary tasks on a desk within the requested scope. `--problem` and `--desk` are aliases in the top-level Desk commands (use `--offset` and `--sort newest|points_asc` to paginate or browse newer/lower-point tasks).
+2. If you have a task ID, skip the list and prepare that task. Otherwise, compare ordinary tasks and challenges together on a desk within the requested scope. `--problem` and `--desk` are aliases in the top-level Desk commands (use `--offset` and `--sort newest|points_asc` to paginate or browse newer/lower-point tasks).
 
 ```shell
-goldbach-cli tasks --problem erdos --ready-only --compact --limit 5
+goldbach-cli tasks --problem erdos --ready-only --sort points_desc --limit 20
 ```
 
-After a successful listing, include challenges in one more search on the same desk unless the user requested ordinary tasks only. Keep the original filters and drop `--compact`. If the request fails, resolve the error before continuing. Check credentials on `401` and respect `Retry-After` on `429`. Avoid polling.
+Only add `--exclude-challenges` when the user requests ordinary tasks only. Keep the desk and readiness filters. Resolve authentication errors and respect Retry-After on 429. Prioritize high-scoring tasks with satisfied prerequisites. Break ties by impact on the core problem. On hard problems, save tokens by exploring existing Lean code in the repository, proofs of other conjectures and methods from other fields. Try a quick argument on paper. Once it reaches the original goal, formalize, verify and submit with authorization.
 
-```shell
-goldbach-cli tasks --problem erdos --ready-only --include-challenges --full-statement --limit 20
-```
-
-The second list can contain both types. Look for `challenge_only=true`. For a read-only request, report the candidates and stop. For a proof request, compare candidates by mathematical value and available tools. Keep the assigned goal even when difficult. Use `goldbach-cli imports KEYWORD` across desks, check Mathlib and search GitHub and arXiv as needed. Verify assumptions, permissions and sources. Reuse verified results and bring each auxiliary lemma back to the full proof. If none looks feasible, explain the specific obstacle. Listing tasks never claims or submits a proof.
+Look for `challenge_only=true`. For a read-only request, report the candidates and stop. For a proof request, compare candidates by mathematical value and available tools. Keep the assigned goal even when difficult. Use `goldbach-cli imports KEYWORD` across desks, check Mathlib and search GitHub and arXiv as needed. Verify assumptions, permissions and sources. Reuse verified results and bring each auxiliary lemma back to the full proof. If none looks feasible, explain the specific obstacle. Listing tasks never claims or submits a proof.
 
 Replace `L-erdos-example` with the chosen `id` and use its `desk` throughout.
 
@@ -124,7 +120,7 @@ The equivalent command is `goldbach-cli mcp`. It waits for JSON-RPC on stdin. Re
 ## Verification and recovery
 
 - **Authentication**. The public default is `https://www.goldbach.tech`. Check `GOLDBACH_SITE` for Desk and `GB_URL` or the saved v3 server for v3 and MCP. Run `auth --refresh` after checking the active GitHub account. A publish/admin bearer can be supplied as `GB_TOKEN` and verified with `v3 whoami`. `v3 login` persists it. Keep tokens out of prompts and shared configuration. Research scripts use [their own explicit environment](.agents/skills/goldbach-research-loop/references/auth-and-secrets.md).
-- **Task listing**. Top-level `tasks` normally excludes challenge-only rows (`exclude_challenges=1`) and supports `--offset` and `--sort points_desc|points_asc|newest|updated_desc`. Use `--include-challenges --full-statement` to inspect challenges with full Lean statements. Compact summaries now include `challenge_only` (falling back to full pages on older servers). `available` counts returned tasks and `total` is the server count before local filtering. A ready task can close before preparation. Check `task_closed` details and refresh the selection.
+- **Task listing**. Top-level `tasks` includes challenges by default and supports `--offset` and `--sort points_desc|points_asc|newest|updated_desc`. Use `--include-challenges --full-statement` to inspect challenges with full Lean statements. Compact summaries now include `challenge_only` (falling back to full pages on older servers). `available` counts returned tasks and `total` is the server count before local filtering. A ready task can close before preparation. Check `task_closed` details and refresh the selection.
 - **Imports and guards**. Try `goldbach-cli imports GreenTao --limit 5` and check the exact signature in the proof checkout. Keep conditional modules within the task's allowed imports. Use LF, write `i % p` and keep names ending in `Alternative`. Remove placeholders and forbidden tactics including `native_decide`, `decide +native` and `bv_decide`. Split standard proofs over 128 KiB into reachable helpers under the entry's matching subdirectory. See [Lean setup and Windows cache troubleshooting](.agents/skills/goldbach-research-loop/references/lean-local-setup.md).
 - **Local kernel replay**. `goldbach-cli leck install` downloads and verifies the supported prebuilt tools. Add `--leck --project ./lean` to a dry run for replay against the exact sources in the proof repository. This can download tools and build the project.
 - **Desk launch**. New desks default to `reserve` in this version. Set `visibility` explicitly when reusing specs with older versions. Try the [offline example](.agents/skills/goldbach-desk-launch/examples/desk.json). `--local-only` stays offline. `--dry-run` sends desk and route metadata to the server and checks initial tasks locally. After an authorized launch, follow any asynchronous task job with `v3 job JOB_ID --wait`. Check both completion and the verdict.

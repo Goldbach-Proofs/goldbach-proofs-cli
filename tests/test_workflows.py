@@ -111,6 +111,19 @@ class HeartbeatCommands(unittest.TestCase):
 
 
 class TaskCommands(unittest.TestCase):
+    def test_mixed_default_and_legacy_flag(self):
+        with patch.object(v3_control, "build_client") as client:
+            req = client.return_value.request
+            rows = [dict(GAP, challenge_only=True, points=500),
+                    dict(GAP, id="L-erdos-second", challenge_only=False, points=10)]
+            req.return_value = {"total": 2, "tasks": rows}
+            for flags in ([], ["--include-challenges"]):
+                result = json.loads(invoke("tasks", "--problem", "erdos", *flags))
+                self.assertEqual(result["tasks"], rows)
+                self.assertNotIn("exclude_challenges", req.call_args.kwargs["params"])
+            self.assertEqual(catalogue.list_tasks("erdos", 2)["tasks"], rows)
+            self.assertEqual(json.loads(invoke("tasks", "--problem", "erdos", "--exclude-challenges"))["tasks"], rows[1:])
+
     def test_compact_skips_challenge_deduplicates_live_pages_and_advances_raw_offset(self):
         def row(i, **kwargs):
             return {"id": f"L-erdos-{i}", "desk": "erdos", "challenge_only": False, "points": i,
@@ -124,7 +137,7 @@ class TaskCommands(unittest.TestCase):
         with patch.object(v3_control, "build_client") as client:
             req = client.return_value.request
             req.side_effect = [{"total": 5, "tasks": page} for page in pages]
-            res = json.loads(invoke("tasks", "--problem", "erdos", "--compact", "--limit", "3"))
+            res = json.loads(invoke("tasks", "--exclude-challenges", "--problem", "erdos", "--compact", "--limit", "3"))
             self.assertEqual([r["id"] for r in res["tasks"]], ["L-erdos-1", "L-erdos-3", "L-erdos-4"])
             self.assertEqual(res["tasks"][0]["points"], 9)
             self.assertNotIn("statement", res["tasks"][0])
@@ -150,7 +163,7 @@ class TaskCommands(unittest.TestCase):
                 {"total": 2, "tasks": [legacy_summary]},
                 {"total": 2, "tasks": full_rows},
             ]
-            res = json.loads(invoke("tasks", "--problem", "erdos", "--compact", "--limit", "2"))
+            res = json.loads(invoke("tasks", "--exclude-challenges", "--problem", "erdos", "--compact", "--limit", "2"))
             self.assertEqual([r["id"] for r in res["tasks"]], ["L-erdos-legacy-2"])
             self.assertEqual(req.call_count, 2)
             self.assertEqual(req.call_args_list[0].kwargs["params"]["summary"], "1")
@@ -160,7 +173,7 @@ class TaskCommands(unittest.TestCase):
         with patch.object(v3_control, "build_client") as client:
             req = client.return_value.request
             req.return_value = {"total": 21, "tasks": [{**GAP, "desk": "erdos", "challenge_only": False}]}
-            res = json.loads(invoke("tasks", "--problem", "erdos", "--limit", "5", "--offset", "20", "--sort", "newest"))
+            res = json.loads(invoke("tasks", "--exclude-challenges", "--problem", "erdos", "--limit", "5", "--offset", "20", "--sort", "newest"))
             self.assertEqual(res["offset"], 20)
             self.assertEqual(res["sort"], "newest")
             params = req.call_args.kwargs["params"]
@@ -182,7 +195,7 @@ class TaskCommands(unittest.TestCase):
                 {"total": 51, "tasks": [{**GAP, "id": f"L-erdos-{i}", "challenge_only": i < 48}
                                         for i in range(50)]},
             ]
-            output = json.loads(invoke("tasks", "--desk", "erdos", "--limit", "1"))
+            output = json.loads(invoke("tasks", "--exclude-challenges", "--desk", "erdos", "--limit", "1"))
             self.assertEqual([t["id"] for t in output["tasks"]], ["L-erdos-48"])
             self.assertTrue(output["has_more"])
             self.assertEqual([c.kwargs["params"]["limit"] for c in req.call_args_list], [1, 50])
@@ -195,7 +208,7 @@ class TaskCommands(unittest.TestCase):
             self.assertEqual(res["tasks"][0]["statement"], "True")
             self.assertEqual(req.call_args.kwargs["params"]["limit"], 50)
             self.assertNotIn("summary", req.call_args.kwargs["params"])
-            res = catalogue.list_tasks("erdos", 1)
+            res = catalogue.list_tasks("erdos", 1, include_challenges=False)
             self.assertEqual(res["tasks"], [])
             self.assertEqual(res["available"], 0)
             self.assertEqual(res["total"], 1)
