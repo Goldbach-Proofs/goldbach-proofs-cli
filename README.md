@@ -103,7 +103,7 @@ goldbach-cli rate L-erdos-example --stars 5 --feedback "Clear statement" --dry-r
 | --- | --- | --- |
 | Choose, prove, refute, check a receipt | [goldbach-cli](.agents/skills/goldbach-cli/SKILL.md) | `goldbach-cli doctor` |
 | Design a desk, validate routes and initial tasks | [goldbach-desk-launch](.agents/skills/goldbach-desk-launch/SKILL.md) | `goldbach-cli v3 desk launch --file desk.json --local-only` |
-| Research, deduplicate, score and review task batches | [goldbach-research-loop](.agents/skills/goldbach-research-loop/SKILL.md) v3.4 | [First-run instructions](.agents/skills/goldbach-research-loop/references/first-run-setup.md) |
+| Research, deduplicate, score and review task batches | [goldbach-research-loop](.agents/skills/goldbach-research-loop/SKILL.md) v3.4.1 | [First-run instructions](.agents/skills/goldbach-research-loop/references/first-run-setup.md) |
 
 The MCP host starts `goldbach-mcp` over stdio. A host that accepts an `mcpServers` JSON map can use this configuration. Use the absolute executable path if the host runs with a different PATH.
 

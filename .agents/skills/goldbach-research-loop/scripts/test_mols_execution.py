@@ -67,9 +67,9 @@ class Release(unittest.TestCase):
         checks["lean"]["evidence"] = [self.ref(self.note), self.ref(log), self.ref(stub)]
         checks["lean"]["lean"]["stub_sha256"] = digest
 
-    def fixture(self, role="lemma", desk="mols-ten", deps=()):
+    def fixture(self, role="lemma", desk="mols-ten", deps=(), suffix="synthetic"):
         module = "Conjectures." + ("MolsTen" if desk == "mols-ten" else "Goldbach") + ".Synthetic"
-        t = {"id": f"L-{desk}-synthetic", "desk": desk, "route_id": desk + "-test",
+        t = {"id": f"L-{desk}-{suffix}", "desk": desk, "route_id": desk + "-test",
              "module": module, "file": "lean/" + module.replace(".", "/") + ".lean",
              "statement": "by\n  exact True", "role": role, "points_base": 82 if role == "target" else 19,
              "program": "synthetic", "source": "https://offline.invalid/paper", "depends_on": list(deps), "imports": [],

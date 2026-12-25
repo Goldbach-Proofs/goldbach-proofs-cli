@@ -135,7 +135,7 @@ class Client:
         is_task, preview = release_gate.request_path(path)
         if body is not None and is_task:
             try:
-                release_gate.enforce(body, self.base, not preview)
+                release_gate.enforce(body, self.base, not preview, before_send=True)
             except ValueError as err:
                 raise PublishError(str(err)) from err
         headers = {"Accept": "application/json", "Accept-Encoding": "gzip", "User-Agent": "goldbach-research-loop/1"}
