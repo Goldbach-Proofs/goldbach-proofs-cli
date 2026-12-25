@@ -47,13 +47,13 @@ The examples below use `goldbach-cli`. From source, substitute `python /absolute
 goldbach-cli tasks --problem erdos --ready-only --compact --limit 5
 ```
 
-If a suitable ordinary task appears, go straight to preparation. If the listing succeeds but is empty or none of the candidates fit, include challenges in one more search on the same desk unless the user requested ordinary tasks only. Keep the original filters and drop `--compact`. If the request fails, resolve the error before continuing. Check credentials on `401` and respect `Retry-After` on `429`. Avoid polling.
+After a successful listing, include challenges in one more search on the same desk unless the user requested ordinary tasks only. Keep the original filters and drop `--compact`. If the request fails, resolve the error before continuing. Check credentials on `401` and respect `Retry-After` on `429`. Avoid polling.
 
 ```shell
 goldbach-cli tasks --problem erdos --ready-only --include-challenges --full-statement --limit 20
 ```
 
-The second list can contain both types. Look for `challenge_only=true`. For a read-only request, report the candidates and stop. For a proof request, choose a feasible challenge based on its prerequisites and existing lemmas, then try a sublemma or a special case. If none looks feasible, explain the specific obstacle. Listing tasks never claims or submits a proof.
+The second list can contain both types. Look for `challenge_only=true`. For a read-only request, report the candidates and stop. For a proof request, compare candidates by mathematical value and available tools. Keep the assigned goal even when difficult. Use `goldbach-cli imports KEYWORD` across desks, check Mathlib and search GitHub and arXiv as needed. Verify assumptions, permissions and sources. Reuse verified results and bring each auxiliary lemma back to the full proof. If none looks feasible, explain the specific obstacle. Listing tasks never claims or submits a proof.
 
 Replace `L-erdos-example` with the chosen `id` and use its `desk` throughout.
 

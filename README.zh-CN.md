@@ -56,13 +56,13 @@ goldbach-cli auth
 goldbach-cli tasks --problem erdos --ready-only --compact --limit 5
 ```
 
-有合适的普通题就直接取模板。若查询成功但列表为空或候选都不适合，默认在同一研究台再查一次，纳入挑战题。保留原有筛选条件，去掉 `--compact`。用户限定只做普通题时跳过这一步。遇到 `401` 先核对授权，遇到 `429` 按 `Retry-After` 等待。查询失败不能当作无题，不要循环刷列表。
+自由选题且首次查询成功时，默认在同一研究台再查一次，纳入挑战题。保留原有筛选条件，去掉 `--compact`。用户限定只做普通题时跳过这一步。遇到 `401` 先核对授权，遇到 `429` 按 `Retry-After` 等待。查询失败不能当作无题，不要循环刷列表。
 
 ```shell
 goldbach-cli tasks --problem erdos --ready-only --include-challenges --full-statement --limit 20
 ```
 
-用 `challenge_only=true` 从混合列表中识别挑战题。只查阅时报告候选即可。要解题时，结合前提和现有引理选择可行的挑战题，先试证一个子引理或验证一个特例。如果仍无合适候选，说明具体障碍。选题不会自动认领或提交。
+用 `challenge_only=true` 从混合列表中识别挑战题。只查阅时报告候选即可。要解题时，按数学价值和可复用的工具比较候选。不要因题难就换题。先用 `goldbach-cli imports 关键词` 跨研究台查引理，再查 Mathlib，按需检索 GitHub 和 arXiv。核对假设、许可和来源。证明子引理后继续完成原命题。如果仍无合适候选，说明具体障碍。选题不会自动认领或提交。
 
 从结果取真实的 `id` 和 `desk`。**下文的 `L-erdos-example`、`sub_example` 和 `job_example` 都是示意值**，执行前换成当前任务或回执里的值。
 
