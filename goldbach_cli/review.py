@@ -192,6 +192,9 @@ def read_reviews(target, limit):
         sources = [("commit", item) for item in fetch_commit_comments(ident)]
         if raw_kind in {"gap", "path"}:
             sources = [("pr", item) for item in fetch_associated_pr_reviews(ident)] + sources
+            # GitHub returns UTC timestamps. Merge both timelines before taking
+            # the most recent tagged entries, preserving source order on ties.
+            sources.sort(key=lambda row: row[1].get("submitted_at") or row[1].get("created_at") or "")
     else:
         sources = [("pr", item) for item in fetch_reviews(ident)]
 
