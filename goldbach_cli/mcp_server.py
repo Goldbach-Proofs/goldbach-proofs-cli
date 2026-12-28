@@ -453,8 +453,7 @@ TOOLS: list[dict[str, Any]] = [
                                 "minimum": 1,
                                 "maximum": 100000,
                                 "description": (
-                                    "Initial points base (default 1; publish scope up to 500, "
-                                    "admin scope up to 100000; accrues +1 per 3 min)."
+                                    "Initial points base (default 1; 1..100000; accrues +1 per 3 min)."
                                 ),
                             },
                         },
@@ -539,7 +538,7 @@ TOOLS: list[dict[str, Any]] = [
                 "tasks": {
                     "type": "array",
                     "items": {"type": "object"},
-                    "description": "Optional initial tasks; each item may include `points_base` (1..500 publish, 1..100000 admin).",
+                    "description": "Optional initial tasks; each item may include `points_base` (1..100000).",
                 },
                 "dry_run": {"type": "boolean", "default": False},
                 "skip_lean_check": {"type": "boolean", "default": False},

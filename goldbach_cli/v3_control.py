@@ -1487,7 +1487,7 @@ def build_parser(*, prog: str = "gb") -> argparse.ArgumentParser:
     p_tadd.add_argument(
         "--points-base",
         type=int,
-        help="Initial points base (default 1; publish up to 500, admin up to 100000; +1 per 3 min)",
+        help="Initial points base (default 1; 1..100000; +1 per 3 min)",
     )
     p_tadd.add_argument("--skip-lean-check", action="store_true", help="Admin only: publish immediately without a Lean check")
     p_tadd.add_argument("--dry-run", action="store_true", help="Validate with the server without creating a job or publishing")
