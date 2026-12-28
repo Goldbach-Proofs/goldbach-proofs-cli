@@ -19,8 +19,12 @@ class ProjectCommands(unittest.TestCase):
         cached.assert_called_once_with(handle="Alice", site=project.SITE)
         self.assertEqual(client.return_value.request.call_args.kwargs["json_body"], {"task":"T000001"})
         self.assertEqual(client.return_value.request.call_args.args, ("POST", "/api/v1/projects/sample/claim"))
+        project.main(["submit", "sample", "123"])
+        self.assertEqual(client.return_value.request.call_args.kwargs["json_body"], {"pr":123})
+        self.assertEqual(client.return_value.request.call_args.args, ("POST", "/api/v1/projects/sample/submit"))
 
     def test_no_role_override_or_path(self):
-        for args in [["join", "../other"], ["join", "sample", "reviewer"], ["claim", "sample"]]:
+        for args in [["join", "../other"], ["join", "sample", "reviewer"], ["claim", "sample"],
+                     ["submit", "sample", "-1"], ["submit", "sample", "42/merge"]]:
             with self.assertRaises(SystemExit):
                 project.main(args)
