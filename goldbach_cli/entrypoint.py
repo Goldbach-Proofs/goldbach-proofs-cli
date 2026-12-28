@@ -150,6 +150,10 @@ def main():
     launcher = Path(sys.argv[0]).name.lower()
     prog = {"goldbach-cli.exe": "goldbach-cli", "goldbach-cli": "goldbach-cli",
             "__main__.py": "python -m goldbach_cli"}.get(launcher, "goldbach_cli.py")
+    if len(sys.argv) >= 2 and sys.argv[1] == "project":
+        from .project import main as project_main
+        project_main(sys.argv[2:])
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == "v3":
         v3_control_main(sys.argv[2:], prog=f"{prog} v3")
         return
@@ -181,6 +185,7 @@ def main():
     parser.add_argument("-V", "--version", action="version", version=f"goldbach-cli {__version__}")
     modes = parser.add_subparsers(dest="action", required=True)
     register_commands(modes)
+    modes.add_parser("project", help="join an engineering project or inspect your assigned role")
     auth = modes.add_parser("auth", help="authorize the current GitHub CLI account for submissions")
     auth.add_argument("--problem", "--desk", action=_ProblemOption, default="goldbach", help="problem desk slug, default goldbach")
     auth.add_argument("--refresh", action="store_true", help="request a new pass even if the cached pass has not expired")
