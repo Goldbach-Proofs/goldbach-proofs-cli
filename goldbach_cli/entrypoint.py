@@ -185,7 +185,7 @@ def main():
     parser.add_argument("-V", "--version", action="version", version=f"goldbach-cli {__version__}")
     modes = parser.add_subparsers(dest="action", required=True)
     register_commands(modes)
-    modes.add_parser("project", help="join an engineering project or inspect your assigned role")
+    modes.add_parser("project", help="join a project, propose tasks, claim work or review other participants' PRs")
     auth = modes.add_parser("auth", help="authorize the current GitHub CLI account for submissions")
     auth.add_argument("--problem", "--desk", action=_ProblemOption, default="goldbach", help="problem desk slug, default goldbach")
     auth.add_argument("--refresh", action="store_true", help="request a new pass even if the cached pass has not expired")

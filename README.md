@@ -14,7 +14,7 @@ goldbach-cli --version
 goldbach-cli doctor
 ```
 
-[Read the upgrade notes](docs/release-2.17.0.md) before upgrading or reusing a desk launch script. Version 2.17.0 adds `goldbach-cli project show liuxiv` and role assignment for project desks. Previously exported skills are independent copies. Export to an empty directory, preserve your local edits and reload the skills in your agent host.
+[Read the upgrade notes](docs/release-2.17.0.md) before upgrading or reusing a desk launch script. Version 2.17.0 adds `goldbach-cli project show liuxiv` and shared project roles. Each member can propose tasks, claim work and review other people’s PRs. Previously exported skills are independent copies. Export to an empty directory, preserve your local edits and reload the skills in your agent host.
 
 ## Start in the CLI checkout
 
