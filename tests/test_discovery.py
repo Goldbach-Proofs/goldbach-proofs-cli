@@ -119,3 +119,21 @@ class DiscoveryTests(unittest.TestCase):
             for args in (("x", "--limit", "0"), ("x", "--limit", "201"), (" ",)):
                 with self.assertRaises(SystemExit):
                     invoke("imports", *args)
+            with self.assertRaisesRegex(SystemExit, "--offset"):
+                invoke("imports", "x", "--offset", "-1")
+
+    def test_imports_offset_pages_the_filtered_sorted_matches(self):
+        modules = {f"Lib.Binary{i:03}": str(i) for i in reversed(range(201))}
+        modules["Lib.Abc"] = "unrelated"
+        with patch.object(discovery, "Client") as client:
+            client.return_value.fetch_verified_imports.return_value = modules
+            first = json.loads(invoke("imports", "binary", "--limit", "200", "--json"))
+            last = json.loads(invoke("imports", "binary", "--offset", "200", "--json"))
+            past = json.loads(invoke("imports", "binary", "--offset", "201", "--json"))
+            text = invoke("imports", "binary", "--offset", "199", "--limit", "1")
+        self.assertEqual(first["total"], 201)
+        self.assertEqual(last["total"], 201)
+        self.assertEqual([m["module"] for m in first["modules"] + last["modules"]],
+                         sorted(m for m in modules if "Binary" in m))
+        self.assertEqual(past, {"total": 201, "modules": []})
+        self.assertEqual(text.splitlines()[1:], ["Lib.Binary199  lean/Lib/Binary199.lean"])

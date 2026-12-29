@@ -70,7 +70,7 @@ goldbach-cli models --offline
 
 - `prepare` 默认在终端输出 JSON。`--out proof.lean` 把 Lean 模板单独写到 UTF-8、LF 的新文件。给出已存在的目录时，使用任务入口文件名。重跑不会覆盖现有工作。直接用 `> proof.lean` 会把整个 JSON 写进 Lean 文件。
 - 在 `proof.lean` 里保留定理名和冻结命题，完成证明并去掉 `sorry`。如果在做反驳，重新运行 `prepare`，在取模板、预检、提交、查回执和撤回时都加 `--kind refute`。反驳目标有独立的文件名和模块名。Git 的 `--kind cut` 用于拆分目标。
-- `imports` 检索已验证模块名，首次需要联网。复用前仍需核对具体定理、前提和 `gap.imports`。`models --offline` 使用随包目录，在线查询用 `models --search` 加关键词。
+- `imports` 检索已验证模块名，首次需要联网。用 `--limit 5 --offset 5` 查看第 6 至 10 个匹配项。JSON 中的 `total` 是全部匹配项的数量。复用前仍需核对具体定理、前提和 `gap.imports`。`models --offline` 使用随包目录，在线查询用 `models --search` 加关键词。
 - 顶层命令同时接受 `--problem` 和 `--desk`。省略时先用可确认的本地信息，遇到无法确定所属台的任务，`prepare` 会读取单题详情。题号里可能含多段连字符，明确传台名最稳妥。
 
 修改完成后，在匹配的 Lean 项目中实际编译，再运行提交预检。
