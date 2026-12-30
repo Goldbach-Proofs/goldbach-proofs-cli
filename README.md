@@ -6,15 +6,15 @@ Find a task, save its frozen Lean goal, check a proof locally and follow a priva
 
 ## Install or update
 
-For a pinned installation, download `goldbach_proofs_cli-2.17.0-py3-none-any.whl` and `SHA256SUMS.txt` from the [v2.17.0 release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/tag/v2.17.0) (or the [latest release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/latest)). Verify the file against the checksum and run these commands in the download directory with your target Python environment active.
+For a pinned installation, download `goldbach_proofs_cli-2.17.1-py3-none-any.whl` and `SHA256SUMS.txt` from the [v2.17.1 release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/tag/v2.17.1) (or the [latest release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/latest)). Verify the file against the checksum and run these commands in the download directory with your target Python environment active.
 
 ```shell
-python -m pip install --no-index --no-deps --upgrade ./goldbach_proofs_cli-2.17.0-py3-none-any.whl
+python -m pip install --no-index --no-deps --upgrade ./goldbach_proofs_cli-2.17.1-py3-none-any.whl
 goldbach-cli --version
 goldbach-cli doctor
 ```
 
-[Read the upgrade notes](docs/release-2.17.0.md) before upgrading or reusing a desk launch script. Version 2.17.0 adds `goldbach-cli project show liuxiv` and shared project roles. Each member can propose tasks, claim work and review other people’s PRs. Previously exported skills are independent copies. Export to an empty directory, preserve your local edits and reload the skills in your agent host.
+[Read the upgrade notes](docs/release-2.17.1.md) before upgrading or reusing a desk launch script. Version 2.17.1 fixes local checks for official templates containing `_root_.closure`. Version 2.17.0 adds `goldbach-cli project show liuxiv` and shared project roles. Each member can propose tasks, claim work and review other people’s PRs. Previously exported skills are independent copies. Export to an empty directory, preserve your local edits and reload the skills in your agent host.
 
 ## Start in the CLI checkout
 
