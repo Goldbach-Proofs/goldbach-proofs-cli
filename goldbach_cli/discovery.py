@@ -134,13 +134,15 @@ def search_imports(args):
     needle = args.query.strip().casefold()
     if not needle or not 1 <= args.limit <= 200:
         raise SystemExit("Give a non-empty search term and --limit between 1 and 200.")
+    if args.offset < 0:
+        raise SystemExit("--offset must be non-negative.")
     try:
         modules = Client(SITE).fetch_verified_imports()
     except (ApiError, ValueError, OSError) as exc:
         raise SystemExit(f"Could not read verified-imports.json: {exc}") from None
     matches = sorted(m for m in modules if needle in m.casefold())
     items = [{"module": m, "sha256": modules[m], "file": "lean/" + m.replace(".", "/") + ".lean"}
-             for m in matches[:args.limit]]
+             for m in matches[args.offset:args.offset + args.limit]]
     if args.json:
         print(json.dumps({"total": len(matches), "modules": items}, ensure_ascii=False, indent=2))
     else:
@@ -168,5 +170,6 @@ def register_commands(modes):
     imports = modes.add_parser("imports", help="search verified-imports.json by module name")
     imports.add_argument("query", help="case-insensitive substring, e.g. GreenTao")
     imports.add_argument("--limit", type=int, default=20)
+    imports.add_argument("--offset", type=int, default=0, help="number of matching modules to skip (default: 0)")
     imports.add_argument("--json", action="store_true")
     imports.set_defaults(discover=search_imports)
