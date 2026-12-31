@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Collision check of a candidate batch against the desk's existing task corpus.
 
-Standard library only, and write-free: the report goes to stdout and nothing
-is created on disk.  Redirect stdout into a file under your own working
-directory if you want to keep it.
+Standard library only. The report goes to stdout or a new --out file.
+Repeat --corpus to check snapshots in order. Each keeps its own task IDs,
+top matches and keyword hits. Only the supplied snapshots are covered.
 
 Three passes:
   1. exact id collision
@@ -24,6 +24,7 @@ naive substring search, so read the statement before you believe a hit.
 
 Usage:
   python collision_check.py --new <new.json> --corpus <existing.json> [--thresh 0.30]
+  python collision_check.py --new draft.json --corpus today.json --corpus archive.json.gz
   python collision_check.py --corpus <existing.json> --sweep-only
 
 Both inputs can be a task object, a list, a {"tasks": [...]} batch or
@@ -34,8 +35,11 @@ an ID-indexed export. Drafts may use `text` or `plain_zh`.
 topic, without needing a candidate batch. Use it when the question is "what
 does the desk already cover" rather than "does my batch collide".
 
-Exit code 0 when there is no exact id collision and nothing above the
-similarity threshold; 1 otherwise.  With --sweep-only the exit code is 0.
+Exit 1 for an ID collision or similarity at or above the threshold, including
+within the draft. Exit 0 for a clean check or a successful --sweep-only.
+Malformed files and argument parsing errors exit 2 without a report.
+Missing --new outside --sweep-only prints help and exits 1. A failed --out
+write also exits 1 with a diagnostic. Explicit --help exits 0.
 """
 import argparse
 import gzip
@@ -44,6 +48,7 @@ import json
 import os
 import re
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from desk_response import emit  # noqa: E402
@@ -116,12 +121,32 @@ def similarity(first, second):
     return similarity_detail(first, second)[0]
 
 
+def _export_rows(raw):
+    """Check explicit page and coverage fields without requiring them on drafts."""
+    rows = raw["tasks"]
+    if not isinstance(rows, list):
+        raise ValueError("expected a tasks array")
+    if raw.get("error") or raw.get("ok", True) is not True:
+        raise ValueError("task export reports an error")
+    if (raw.get("complete", True) is not True or raw.get("shortfalls", []) != []
+            or raw.get("summary", False) is not False):
+        raise ValueError("incomplete or summary export. Use desk_api.py tasks --status all --out FILE")
+    offset = raw.get("offset", 0)
+    if (type(offset) is not int or offset != 0 or raw.get("has_more", False) is not False
+            or raw.get("next_offset") is not None):
+        raise ValueError("incomplete task page. Use desk_api.py tasks --status all --out FILE")
+    for field in ("total", "api_total", "collected", "available", "returned"):
+        if field in raw and (type(raw[field]) is not int or raw[field] != len(rows)):
+            raise ValueError(f"{field} must be an integer matching the number of tasks")
+    return rows
+
+
 def _task_rows(path):
     def unique(pairs):
         obj = {}
         for key, value in pairs:
             if key in obj:
-                raise ValueError(f"{path}: duplicate key {key!r}")
+                raise ValueError("duplicate JSON key")
             obj[key] = value
         return obj
 
@@ -130,36 +155,41 @@ def _task_rows(path):
     with opener(path_str, "rt", encoding="utf-8-sig") as fh:
         raw = json.load(fh, object_pairs_hook=unique)
     if isinstance(raw, dict) and "tasks" in raw:
-        rows = raw["tasks"]
-        if (not isinstance(rows, list) or raw.get("total", len(rows)) != len(rows)
-                or raw.get("has_more") or raw.get("offset", 0)):
-            raise ValueError(f"{path}: incomplete task export. Use desk_api.py tasks --status all")
+        rows = _export_rows(raw)
     elif isinstance(raw, dict) and "id" in raw:
         rows = [raw]
     elif isinstance(raw, dict):
         if any(not isinstance(t, dict) or t.get("id") != key for key, t in raw.items()):
-            raise ValueError(f"{path}: expected a task index keyed by ID")
+            raise ValueError("expected a task index keyed by ID")
         rows = list(raw.values())
     else:
         rows = raw
     if not isinstance(rows, list) or not rows:
-        raise ValueError(f"{path}: no tasks to compare. Check coverage before continuing")
+        raise ValueError("no tasks to compare. Check coverage before continuing")
     seen = set()
     for t in rows:
         tid = t.get("id") if isinstance(t, dict) else None
         if not isinstance(tid, str) or not tid.strip() or tid in seen:
-            raise ValueError(f"{path}: missing or repeated task ID")
+            raise ValueError("missing or repeated task ID")
         seen.add(tid)
-        ps = t.get("plain_statement") or {}
+        ps = t.get("plain_statement")
+        if ps is None:
+            ps = {}
         if isinstance(ps, str):
             ps = {"zh": ps}
         if not isinstance(ps, dict):
-            raise ValueError(f"{path}: {tid} needs text or a bilingual plain_statement")
+            raise ValueError("task needs text or a bilingual plain_statement")
+        # Check types before fallback so e.g. statement=[] cannot silently
+        # disable statement comparisons on an otherwise readable row.
+        for obj, keys in ((ps, ("zh", "en")), (t, ("plain_zh", "plain_en", "text", "statement"))):
+            for key in keys:
+                if obj.get(key) is not None and not isinstance(obj[key], str):
+                    raise ValueError(f"invalid text field {key}")
         zh = ps.get("zh") or t.get("plain_zh") or t.get("text") or ""
         en = ps.get("en") or t.get("plain_en") or ""
         stmt = t.get("statement") or ""
-        if not all(isinstance(x, str) for x in (zh, en, stmt)) or not (zh + en + stmt).strip():
-            raise ValueError(f"{path}: {tid} needs full text or statement. Do not compare summary rows")
+        if not (zh + en + stmt).strip():
+            raise ValueError("task needs full text or statement. Do not compare summary rows")
         fg = [(name, grams(norm(s))) for name, s in (("zh", zh), ("en", en), ("stmt", stmt)) if s]
         yield {"id": tid, "route": t.get("route_id"), "desk": t.get("desk"),
                "zh": zh, "en": en, "stmt": stmt, "text": zh or en or stmt,
@@ -189,46 +219,7 @@ def sweep(ex, out=print):
             out("      ... +%d more" % (len(ids) - 25))
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--new")
-    ap.add_argument("--corpus", required=True)
-    ap.add_argument("--thresh", type=float, default=0.30)
-    ap.add_argument("--top", type=int, default=3)
-    ap.add_argument("--sweep-only", action="store_true",
-                    help="run the keyword sweep alone, no candidate batch needed")
-    ap.add_argument("--out", help="save a new UTF-8 report file without overwriting")
-    a = ap.parse_args()
-
-    if not 0 <= a.thresh <= 1 or a.top < 1:
-        ap.error("use --thresh between 0 and 1 and a positive --top")
-    try:
-        ex = corpus_rows(a.corpus)
-        new = new_rows(a.new) if a.new and not a.sweep_only else []
-    except (OSError, ValueError) as exc:
-        ap.error(str(exc))
-
-    lines = []
-
-    def out(msg=""):
-        lines.append(msg)
-
-    out("=" * 78)
-    out("COLLISION CHECK   corpus=%d  threshold=%.2f%s"
-        % (len(ex), a.thresh, "  [sweep only]" if a.sweep_only else ""))
-    out("=" * 78)
-
-    if a.sweep_only:
-        sweep(ex, out=out)
-        out("\nReminder: built-in sweep keywords cover additive combinatorics only "
-            "and cannot detect restated conjectures. For other domains also run "
-            "'desk_api.py search <term> --status all' and read the hits.")
-        emit("\n".join(lines), a.out)
-        return 0
-
-    if not a.new:
-        ap.print_help()
-        return 1
+def compare_corpus(ex, new, a, out):
     out("new=%d" % len(new))
 
     ex_ids = {r["id"] for r in ex}
@@ -264,21 +255,93 @@ def main():
             snippet = e["stmt"] if fld == "stmt" and txt_s < a.thresh else (e["zh"] or e["en"] or e["stmt"])
             out("         %s" % " ".join(snippet.split())[:160])
 
+    return bool(hits or flagged)
+
+
+def compare_draft(new, threshold, out):
     out("\n## 2b. within-batch candidates for independent merge review")
     pairs = 0
     for left, right in combinations(new, 2):
         score, fld, txt_s = similarity_detail(left, right)
-        if score >= a.thresh:
+        if score >= threshold:
             out(f"  {left['id']} <-> {right['id']}  similarity={score:.3f} [field={fld}, text={txt_s:.3f}]")
             pairs += 1
     out(f"  {pairs} pair(s). Similarity alone does not establish redundancy.")
 
-    sweep(ex, out=out)
-    out("\nReminder: pass 2 cannot detect restated conjectures, and pass-3 "
-        "built-in keywords cover additive combinatorics only. For other domains "
-        "also run 'desk_api.py search <term> --status all' and read the hits.")
-    emit("\n".join(lines), a.out)
-    return 1 if (hits or flagged or pairs) else 0
+    return bool(pairs)
+
+
+def read_input(parser, loader, path, label):
+    try:
+        return loader(path)
+    except (OSError, EOFError, zlib.error) as exc:
+        parser.error(f"{label}: cannot read input ({type(exc).__name__})")
+    except ValueError as exc:
+        parser.error(f"{label}: {exc}")
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Compare supplied snapshots only. Verify export coverage separately.",
+        epilog="Exit 0 for a clean report, --sweep-only or --help. Exit 1 for a match, "
+               "missing draft or --out failure. Exit 2 for malformed input or arguments.",
+    )
+    ap.add_argument("--new", help="candidate batch, required unless using --sweep-only")
+    ap.add_argument("--corpus", required=True, action="append", metavar="FILE",
+                    help="repeat for multiple snapshots, checked separately in input order")
+    ap.add_argument("--thresh", type=float, default=0.30)
+    ap.add_argument("--top", type=int, default=3, help="matches per candidate per snapshot (default 3)")
+    ap.add_argument("--sweep-only", action="store_true",
+                    help="run the keyword sweep alone, no candidate batch needed")
+    ap.add_argument("--out", help="save a new UTF-8 report file without overwriting")
+    a = ap.parse_args()
+
+    if not 0 <= a.thresh <= 1 or a.top < 1:
+        ap.error("use --thresh between 0 and 1 and a positive --top")
+    if not a.sweep_only and not a.new:
+        ap.print_help()
+        return 1
+    new = [] if a.sweep_only else read_input(ap, new_rows, a.new, "Draft")
+    lines = []
+    out = lines.append
+    count = len(a.corpus)
+    review = False
+    if count > 1:
+        out("Only the supplied snapshots are checked. Verify historical coverage separately.")
+
+    # Buffer text only. Keep same-ID versions in separate reports and never
+    # emit a partial result if a later input is unreadable or incomplete.
+    for number, path in enumerate(a.corpus, 1):
+        label = f"Corpus {number} of {count}"
+        ex = read_input(ap, corpus_rows, path, label)
+        if count > 1:
+            out("\n" + label)
+        out("=" * 78)
+        out("COLLISION CHECK   corpus=%d  threshold=%.2f%s"
+            % (len(ex), a.thresh, "  [sweep only]" if a.sweep_only else ""))
+        out("=" * 78)
+        if new:
+            review |= compare_corpus(ex, new, a, out)
+            if count == 1:
+                review |= compare_draft(new, a.thresh, out)
+        sweep(ex, out=out)
+        del ex
+
+    if new and count > 1:
+        review |= compare_draft(new, a.thresh, out)
+    if a.sweep_only:
+        out("\nReminder: built-in sweep keywords cover additive combinatorics only "
+            "and cannot detect restated conjectures. For other domains also run "
+            "'desk_api.py search <term> --status all' and read the hits.")
+    else:
+        out("\nReminder: pass 2 cannot detect restated conjectures, and pass-3 "
+            "built-in keywords cover additive combinatorics only. For other domains "
+            "also run 'desk_api.py search <term> --status all' and read the hits.")
+    try:
+        emit("\n".join(lines), a.out)
+    except SystemExit:
+        raise SystemExit("Cannot write --out. Choose a new file in a writable directory.") from None
+    return int(review)
 
 
 if __name__ == "__main__":

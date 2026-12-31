@@ -364,15 +364,18 @@ def main(argv):
         from parent_target import routing_observation
         rows, report = fetch_all_tasks("all", desk=desk)
         result = routing_observation(desk, rows, report)
-        emit(json.dumps(result, ensure_ascii=False, indent=2), args.out if report["complete"] else None)
+        # All pages can arrive while some tasks still lack a boolean challenge flag.
+        complete = result["observation"] != "INCOMPLETE"
+        destination = args.out if complete else None
+        emit(json.dumps(result, ensure_ascii=False, indent=2), destination)
         summary_msg = {
             "desk": desk,
             "observation": result["observation"],
-            "complete": report["complete"],
+            "complete": complete,
             "collected": report["collected"],
             "api_total": report["api_total"],
             "visible_challenges": len(result["visible_challenge_ids"]),
-            "written": args.out if (args.out and report["complete"]) else None,
+            "written": destination,
         }
         print(json.dumps(summary_msg, ensure_ascii=False), file=sys.stderr)
         if not report["complete"]:
@@ -382,7 +385,13 @@ def main(argv):
                 f"or inspect public /problems/{desk}/api/task-page?state=target.",
                 file=sys.stderr,
             )
-        return 0 if report["complete"] else 1
+        elif not complete:
+            print(
+                f"INCOMPLETE routing read for {desk}. Expected boolean challenge_only flags on all tasks "
+                f"(missing or invalid: {result['missing_flag_count']}). --out was not written.",
+                file=sys.stderr,
+            )
+        return 0 if complete else 1
     if cmd == "routes":
         query = "?" + urllib.parse.urlencode({"desk": desk}) if desk else ""
         return _emit(*call("GET", "/api/v1/routes" + query, tok=""))
