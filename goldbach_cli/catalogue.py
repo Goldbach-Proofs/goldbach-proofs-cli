@@ -127,6 +127,7 @@ def list_tasks(
     rows = {}
     cur_offset = offset
     total = None
+    excluded = None
     batch = []
     restarted_without_summary = False
     while len(rows) < limit:
@@ -153,6 +154,8 @@ def list_tasks(
         batch = page["tasks"]
         count = page.get("total")
         total = count if type(count) is int and count >= 0 else None
+        # Like total, this is a snapshot of the full query, not a per-page delta.
+        excluded = v3_control.excluded_challenge_count(page, requested=not include_challenges)
         if not batch:
             break
         # Backward compatibility: older servers omit challenge_only in summary=1
@@ -195,9 +198,16 @@ def list_tasks(
         if total is None and (len(batch) < batch_limit or len(rows) <= before):
             break
 
+    challenge_info = {}
+    if excluded is not None:
+        challenge_info["excluded_challenge_count"] = excluded
+        if excluded:
+            challenge_info["challenge_hint"] = v3_control.challenge_filter_hint(excluded)
+
     tasks = list(rows.values())[:limit]
     return {
         "problem": problem, "desk": problem,
+        **challenge_info,
         "offset": offset, "sort": sort_key,
         "available": len(tasks), "total": total if total is not None else cur_offset,
         "has_more": len(rows) > limit or (bool(batch) and total is not None and cur_offset < total),

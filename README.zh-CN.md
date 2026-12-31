@@ -58,6 +58,8 @@ goldbach-cli tasks --problem erdos --ready-only --sort points_desc --limit 20
 
 仅在用户明确只要普通题时加 `--exclude-challenges`，保留研究台和就绪筛选。遇到 401 先核对授权，429 按 Retry-After 等待。优先做前提齐备的高分题，同分优先推进核心猜想。遇到难题，为节省 token，建议先从仓库已有 Lean 代码、其他猜想的证明和其他领域的方法中找灵感，快速在纸面推演关键步骤。找到能推出原题的路线后，再完整形式化、验证并按授权提交。
 
+用 `--exclude-challenges` 时，支持该字段的服务端会通过 `excluded_challenge_count` 给出相同权限和其余筛选条件下、分页前被排除的挑战题总数。例如，`total=0` 且 `excluded_challenge_count=6` 表示没有符合条件的普通题，另有 6 道符合条件的挑战题。字段缺失表示数量未知。要同时查看两类题，请去掉 `--exclude-challenges`，从 `--offset 0` 重新开始。调用 MCP `goldbach_list_tasks` 时，设 `exclude_challenges=false` 和 `offset=0`。
+
 用 `challenge_only=true` 从混合列表中识别挑战题。只查阅时报告候选即可。要解题时，按数学价值和可复用的工具比较候选。不要因题难就换题。先用 `goldbach-cli imports 关键词` 跨研究台查引理，再查 Mathlib，按需检索 GitHub 和 arXiv。核对假设、许可和来源。证明子引理后继续完成原命题。如果仍无合适候选，说明具体障碍。选题不会自动认领或提交。
 
 从结果取真实的 `id` 和 `desk`。**下文的 `L-erdos-example`、`sub_example` 和 `job_example` 都是示意值**，执行前换成当前任务或回执里的值。

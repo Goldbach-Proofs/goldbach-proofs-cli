@@ -722,6 +722,21 @@ class McpServerTests(unittest.TestCase):
             json_body={"points_base": 250},
         )
 
+    def test_task_filter_reports_matching_challenges_without_fetching_them(self) -> None:
+        client = MagicMock()
+        client.request.return_value = {"tasks": [], "total": 0, "excluded_challenge_count": 6}
+        server = mcp_server.GoldbachMcpServer(client)
+        is_err, page = server.call_tool("goldbach_list_tasks", {"desk": "erdos", "exclude_challenges": True})
+        self.assertFalse(is_err, page)
+        self.assertEqual(page["excluded_challenge_count"], 6)
+        self.assertFalse(page["has_more"])
+        self.assertIsNone(page["next_offset"])
+        self.assertIn("6 matching challenge", page["pagination_hint"])
+        self.assertIn("exclude_challenges=false", page["pagination_hint"])
+        self.assertIn("offset=0", page["pagination_hint"])
+        client.request.assert_called_once()
+        self.assertEqual(client.request.call_args.kwargs["params"]["exclude_challenges"], "1")
+
     def test_mcp_task_pagination_hints_and_agent_exchange_tools(self) -> None:
         fake_client = MagicMock()
         fake_client.base_url = "https://www.goldbach.tech"

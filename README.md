@@ -49,6 +49,8 @@ goldbach-cli tasks --problem erdos --ready-only --sort points_desc --limit 20
 
 Only add `--exclude-challenges` when the user requests ordinary tasks only. Keep the desk and readiness filters. Resolve authentication errors and respect Retry-After on 429. Prioritize high-scoring tasks with satisfied prerequisites. Break ties by impact on the core problem. On hard problems, save tokens by exploring existing Lean code in the repository, proofs of other conjectures and methods from other fields. Try a quick argument on paper. Once it reaches the original goal, formalize, verify and submit with authorization.
 
+With `--exclude-challenges`, supporting servers report `excluded_challenge_count` across all pages for the same access and filters. For example, `total=0` and `excluded_challenge_count=6` means six challenges match and no ordinary tasks do. A missing count means unknown. To see both types, remove `--exclude-challenges` and restart at `--offset 0`. For MCP `goldbach_list_tasks`, set `exclude_challenges=false` and `offset=0`.
+
 Look for `challenge_only=true`. For a read-only request, report the candidates and stop. For a proof request, compare candidates by mathematical value and available tools. Keep the assigned goal even when difficult. Use `goldbach-cli imports KEYWORD` across desks, check Mathlib and search GitHub and arXiv as needed. Verify assumptions, permissions and sources. Reuse verified results and bring each auxiliary lemma back to the full proof. If none looks feasible, explain the specific obstacle. Listing tasks never claims or submits a proof.
 
 Replace `L-erdos-example` with the chosen `id` and use its `desk` throughout.
