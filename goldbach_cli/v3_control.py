@@ -606,6 +606,21 @@ def cmd_whoami(args: argparse.Namespace) -> None:
     print(json.dumps(who, indent=2, ensure_ascii=False))
 
 
+def excluded_challenge_count(page: dict[str, Any], *, requested: bool) -> int | None:
+    """Only the server knows how many visible challenges matched before pagination."""
+    count = page.get("excluded_challenge_count")
+    return count if requested and type(count) is int and count >= 0 else None
+
+
+def challenge_filter_hint(count: int) -> str:
+    noun = "challenge" if count == 1 else "challenges"
+    return (
+        f"Filtered out {count} matching {noun} before pagination. "
+        "Remove --exclude-challenges and start at --offset 0 to include challenges. "
+        f"分页前已筛去 {count} 道符合条件的挑战题。去掉 --exclude-challenges 并从 --offset 0 开始即可一并查看。"
+    )
+
+
 def cmd_tasks(args: argparse.Namespace) -> None:
     if not 1 <= args.limit <= 200 or args.offset < 0:
         raise SystemExit("Use --limit 1..200 and --offset >= 0. For a specific task run v3 show ID.")
@@ -640,6 +655,9 @@ def cmd_tasks(args: argparse.Namespace) -> None:
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return
     print(f"Tasks: {len(res['tasks'])} / {res['total']} (desk={args.desk or 'all'}, status={args.status})")
+    count = excluded_challenge_count(res, requested=bool(params["exclude_challenges"]))
+    if count:
+        print(challenge_filter_hint(count))
     for t in res["tasks"]:
         plain = t.get("plain_statement")
         zh = (plain.get("zh") or plain.get("en") or "") if isinstance(plain, dict) else ""

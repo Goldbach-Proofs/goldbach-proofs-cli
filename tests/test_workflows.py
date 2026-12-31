@@ -165,6 +165,8 @@ class TaskCommands(unittest.TestCase):
             ]
             res = json.loads(invoke("tasks", "--exclude-challenges", "--problem", "erdos", "--compact", "--limit", "2"))
             self.assertEqual([r["id"] for r in res["tasks"]], ["L-erdos-legacy-2"])
+            self.assertNotIn("excluded_challenge_count", res)
+            self.assertNotIn("challenge_hint", res)
             self.assertEqual(req.call_count, 2)
             self.assertEqual(req.call_args_list[0].kwargs["params"]["summary"], "1")
             self.assertNotIn("summary", req.call_args_list[1].kwargs["params"])
@@ -231,6 +233,66 @@ class TaskCommands(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "limit"):
                     invoke("v3", "tasks", "--limit", raw)
             req.assert_not_called()
+
+    def test_excluded_challenge_count_survives_empty_and_nonempty_results(self):
+        row = {**GAP, "desk": "erdos", "challenge_only": False}
+        for tasks, total, offset in (([], 0, 0), ([row], 4, 0), ([], 4, 9)):
+            with self.subTest(total=total, offset=offset), patch.object(v3_control, "build_client") as client:
+                req = client.return_value.request
+                req.return_value = {"tasks": tasks, "total": total, "excluded_challenge_count": 6}
+                result = json.loads(invoke("tasks", "--problem", "erdos", "--ready-only", "--exclude-challenges",
+                                           "--compact", "--limit", "1", "--offset", str(offset)))
+                self.assertEqual(result["available"], len(tasks))
+                self.assertEqual(result["total"], total)
+                self.assertEqual(result["excluded_challenge_count"], 6)
+                self.assertIn("--exclude-challenges", result["challenge_hint"])
+                self.assertEqual(result["has_more"], bool(tasks))
+                req.assert_called_once()
+                self.assertEqual(req.call_args.kwargs["params"]["ready_only"], "1")
+
+    def test_excluded_challenge_count_tracks_the_last_page_without_summing(self):
+        with patch.object(v3_control, "build_client") as client:
+            client.return_value.request.side_effect = [
+                {"tasks": [dict(GAP, claims_closed=True)], "total": 2, "excluded_challenge_count": 6},
+                {"tasks": [GAP], "total": 2, "excluded_challenge_count": 5},
+            ]
+            result = catalogue.list_tasks("erdos", 1, include_challenges=False)
+            self.assertEqual(result["tasks"], [GAP])
+            self.assertEqual(result["excluded_challenge_count"], 5)
+
+    def test_challenge_count_is_optional_and_only_used_with_the_filter(self):
+        with patch.object(v3_control, "build_client") as client:
+            req = client.return_value.request
+            for count in (None, -1, True, "6", 1.5, 0, 6):
+                with self.subTest(count=count):
+                    req.return_value = {"tasks": [], "total": 0, "excluded_challenge_count": count}
+                    default = catalogue.list_tasks("erdos", 1)
+                    self.assertNotIn("excluded_challenge_count", default)
+                    self.assertNotIn("challenge_hint", default)
+                    filtered = catalogue.list_tasks("erdos", 1, include_challenges=False)
+                    if type(count) is int and count >= 0:
+                        self.assertEqual(filtered["excluded_challenge_count"], count)
+                    else:
+                        self.assertNotIn("excluded_challenge_count", filtered)
+                    if count != 6:
+                        self.assertNotIn("challenge_hint", filtered)
+                        self.assertNotIn("--exclude-challenges", invoke("v3", "tasks", "--exclude-challenges"))
+
+    def test_v3_challenge_hint_respects_pagination_and_raw_json(self):
+        with patch.object(v3_control, "build_client") as client:
+            req = client.return_value.request
+            req.return_value = {"tasks": [], "total": 0, "excluded_challenge_count": 6}
+            args = ("v3", "tasks", "--desk", "erdos", "--ready", "--query", "demo", "--offset", "4")
+            self.assertNotIn("--exclude-challenges", invoke(*args))
+            output = invoke(*args, "--exclude-challenges")
+            self.assertIn("6 matching challenge", output)
+            self.assertIn("6 道", output)
+            self.assertIn("挑战题", output)
+            self.assertIn("--exclude-challenges", output)
+            self.assertIn("--offset 0", output)
+            self.assertNotIn("--include-challenges", output)
+            self.assertEqual(json.loads(invoke(*args, "--exclude-challenges", "--json")), req.return_value)
+            self.assertEqual(req.call_count, 3)
 
     def test_shrinking_queue_does_not_request_nonexistent_pages(self):
         with patch.object(v3_control, "build_client") as client:
