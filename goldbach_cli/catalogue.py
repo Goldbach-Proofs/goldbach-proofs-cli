@@ -97,7 +97,7 @@ def list_tasks(
     limit,
     *,
     ready_only=False,
-    include_challenges=False,
+    include_challenges=True,
     full_statement=False,
     compact=False,
     offset=0,
