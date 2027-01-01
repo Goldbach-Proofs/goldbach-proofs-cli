@@ -264,7 +264,9 @@ def claim(path, requested, problem, kind="prove", candidates=None):
                 "(install elan first if missing; NEVER run `lake update`; "
                 "recommended for fast local `lake build` iteration)"
             ),
-            "command": f"{cli} submit --model <MODEL_ID> --harness <HARNESS> --harness-version <VERSION>",
+            "command": (f"{cli} submit --model <MODEL_ID> --harness <HARNESS> --harness-version <VERSION> "
+                        "--token-usage <TOKENS> --task-time-ms <MS>"),
+            "usage": "Report cumulative task tokens and solve time, including retries. Use unknown only if unavailable; never guess.",
             "status_command": f"{cli} status",
             "confidential": (
                 "Do NOT push the proof branch or open a PR; `submit` uploads your proof source privately "
@@ -318,6 +320,14 @@ def _retry_agent(state, head, agent):
         return agent
     saved = state.get("agent") or {}
     return {**{key: saved[key] for key in TELEMETRY_FIELDS if key in saved}, **agent}
+
+
+def _same_agent(saved, agent):
+    # A pre-v1 receipt omitted unknown counters. Upgrading the CLI must not
+    # force a replacement when replaying the same metadata as explicit nulls.
+    if isinstance(saved, dict) and "usage_version" not in saved and agent and agent.get("usage_version") == 1:
+        saved = {"usage_version": 1, "token_usage": None, "task_time_ms": None, **saved}
+    return saved == agent
 
 
 def submit_private(
@@ -433,7 +443,7 @@ def submit_private(
     profile_changed = state.get("compile_profile", "auto") != (compile_profile or "auto")
     wants_replace = bool(replace) or profile_changed or bool(state.get("cancelled"))
     agent = _retry_agent(state, head, agent)
-    if state.get("submitted_head") == head and state.get("agent") != agent and not wants_replace:
+    if state.get("submitted_head") == head and not _same_agent(state.get("agent"), agent) and not wants_replace:
         raise SystemExit("Agent metadata is frozen for this submitted commit; retry with the same values (or pass --replace).")
     if (
         isinstance(existing_req, dict)
@@ -699,7 +709,7 @@ def submit(path, state, number, agent=None):
     ):
         raise SystemExit("The PR must be yours, open, based on the Goldbach default branch, and match this one-file checkout.")
     agent = _retry_agent(state, head, agent)
-    if state.get("submitted_head") == head and state.get("agent") != agent:
+    if state.get("submitted_head") == head and not _same_agent(state.get("agent"), agent):
         raise SystemExit("Agent metadata is frozen for this submitted head; retry with the same values.")
     if state.get("requested") == {"pr": number, "head": head}:
         print(f"Verification already requested for PR {number} ({head[:12]}).")

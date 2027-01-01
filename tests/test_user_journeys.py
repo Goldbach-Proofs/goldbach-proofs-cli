@@ -160,7 +160,7 @@ class UserJourneys(unittest.TestCase):
         preview = json.loads(self.invoke(*args, "--dry-run").stdout)
         self.assertEqual(preview["preflight"], "PASS")
         self.assertFalse(list(self.root.glob(".submit-state*")))
-        receipt = json.loads(self.invoke(*args, "--handle", "alice").stdout)
+        receipt = json.loads(self.invoke(*args, "--handle", "alice", "--token-usage", "12", "--task-time-ms", "34").stdout)
         self.assertIn("--problem erdos", receipt["status_cmd"])
         self.assertEqual(receipt["submission_id"], "desk_id")
         proof.unlink()
@@ -182,7 +182,7 @@ class UserJourneys(unittest.TestCase):
         with zipfile.ZipFile(src, "w") as fp:
             fp.writestr(target("refute")["file"], f"theorem {REFUTE} : ¬ (False) := by simp\n".encode())
         args = ("submit", str(src), "--gap", ID, "--problem", "erdos", "--kind", "refute")
-        receipt = json.loads(self.invoke(*args, "--handle", "alice").stdout)
+        receipt = json.loads(self.invoke(*args, "--handle", "alice", "--token-usage", "12", "--task-time-ms", "34").stdout)
         self.assertIn("--kind refute", receipt["status_cmd"])
         self.assertEqual(self.site.calls[1][4]["module"], REFUTE)
         self.assertEqual(self.site.calls[1][4]["kind"], "refute")
@@ -196,7 +196,10 @@ class UserJourneys(unittest.TestCase):
         self.invoke("v3", "prepare", ID, "--out", str(proof))
         proof.write_bytes(proof.read_bytes().replace(b"sorry", b"rfl"))
         self.assertIn("PREFLIGHT OK", self.invoke("v3", "check", ID, str(proof)).stdout)
-        result = json.loads(self.invoke("v3", "submit", ID, str(proof), "--wait", "--json").stdout)
+        result = json.loads(self.invoke("v3", "submit", ID, str(proof), "--wait", "--json",
+                                        "--token-usage", "unknown", "--task-time-ms", "0").stdout)
+        self.assertIsNone(self.site.calls[-2][4]["token_usage"])
+        self.assertEqual(self.site.calls[-2][4]["task_time_ms"], 0)
         self.assertEqual(result["state"], "accepted")
         self.assertEqual([c[1] for c in self.site.calls], [
             "/api/v1/prepare", "/api/v1/prepare", "/api/v1/policy", "/api/v1/prepare", "/api/v1/policy",

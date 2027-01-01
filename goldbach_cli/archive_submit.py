@@ -9,7 +9,6 @@ Supports:
 
 from __future__ import annotations
 
-import base64
 import gzip
 import hashlib
 import http.client
@@ -27,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .catalogue import resolve_task_problem
-from .config import SITE, authenticated_login, cli_command, infer_problem_for_gap, save, submission_telemetry
+from .config import SITE, authenticated_login, cli_command, infer_problem_for_gap, save, submission_telemetry, telemetry_query
 from .direct_submission import register_direct
 from .http_auth import NoRedirect, desk, ensure_contributor_pass
 from .lean_guard import (
@@ -353,7 +352,7 @@ def submit_gap_archive(args: Any) -> int:
         _, policy = _http_json(
             "GET", f"{SITE}/api/v1/policy", headers={"Authorization": f"Bearer {args.v3_token.strip()}"}
         )
-        if (not args.dry_run and not submission_telemetry(args) and source.is_file()
+        if (not args.dry_run and source.is_file()
                 and not source.is_symlink() and source.name.lower().endswith((".tar.gz", ".tgz"))):
             # Use the very same compressed bytes for validation and transmission.
             limit = policy_limit(policy, "max_bundle_archive_bytes", 24 * 1024 * 1024)
@@ -455,26 +454,16 @@ def submit_gap_archive(args: Any) -> int:
         }
         if compile_profile != "auto":
             metadata["compile_profile"] = compile_profile
-        url = f"{SITE}/api/v1/submissions"
-        if telemetry:
-            payload = json.dumps({
-                **metadata,
-                **telemetry,
-                "files": [{"path": path, "content_b64": base64.b64encode(raw).decode("ascii")}
-                          for path, raw in files.items()],
-            }).encode("utf-8")
-            content_type = "application/json"
-        else:
-            url += "?" + urllib.parse.urlencode(metadata)
-            payload = tar_snapshot if tar_snapshot is not None else gbdl_bytes
-            content_type = "application/gzip"
+        metadata.update(telemetry_query(telemetry))
+        url = f"{SITE}/api/v1/submissions?" + urllib.parse.urlencode(metadata)
+        payload = tar_snapshot if tar_snapshot is not None else gbdl_bytes
         req = urllib.request.Request(
             url,
             data=payload,
             method="POST",
             headers={
                 "Authorization": f"Bearer {args.v3_token.strip()}",
-                "Content-Type": content_type,
+                "Content-Type": "application/gzip",
                 "Content-Length": str(len(payload)),
             },
         )

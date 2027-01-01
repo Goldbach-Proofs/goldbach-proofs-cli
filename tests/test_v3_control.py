@@ -13,6 +13,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from goldbach_cli import entrypoint, submissions, v3_control
 
@@ -101,11 +102,9 @@ class V3ControlTests(unittest.TestCase):
         source = b"import Mathlib\n"
         flags = ["--reasoning-effort", "unknown", "--token-usage", "0", "--task-time-ms", str(2**63 - 1)]
         cases = (
-            ({entry: source}, [], "application/json"),
             ({entry: source}, flags, "application/json"),
-            ({entry: source, "Helper.lean": source}, [], "application/gzip"),
-            ({entry: source, "Helper.lean": source}, flags, None),
-            ({entry: source.ljust(256 * 1024 + 1)}, flags, None),
+            ({entry: source, "Helper.lean": source}, flags, "application/gzip"),
+            ({entry: source.ljust(256 * 1024 + 1)}, flags, "application/gzip"),
         )
         for files, extra, content_type in cases:
             with (
@@ -125,11 +124,6 @@ class V3ControlTests(unittest.TestCase):
                     "task": {"id": "L-goldbach-demo", "statement": "True"}, "submission_id": "demo",
                 }).encode()
                 argv = ["submit", "L-goldbach-demo", "unused", "--skip-preflight"] + extra
-                if content_type is None:
-                    with self.assertRaisesRegex(SystemExit, "telemetry.*JSON"):
-                        v3_control.main(argv)
-                    self.assertEqual(urlopen.call_count, 1)
-                    continue
                 v3_control.main(argv)
                 self.assertEqual(urlopen.call_count, 2)
                 request = urlopen.call_args.args[0]
@@ -139,14 +133,17 @@ class V3ControlTests(unittest.TestCase):
                     expected = {
                         "task_id": "L-goldbach-demo", "kind": "prove", "model": "unknown",
                         "harness": "custom-agent", "harness_version": "",
+                        "usage_version": 1, "reasoning_effort": None, "token_usage": 0, "task_time_ms": 2**63 - 1,
                         "files": [{"path": entry, "content": source.decode()}],
                     }
-                    if extra:
-                        expected.update(reasoning_effort=None, token_usage=0, task_time_ms=2**63 - 1)
                     self.assertEqual(json.loads(request.data), expected)
                 else:
                     self.assertEqual(request.data[:2], b"\x1f\x8b")
-                    self.assertNotIn("reasoning_effort", request.full_url)
+                    query = parse_qs(urlsplit(request.full_url).query)
+                    self.assertEqual(query["usage_version"], ["1"])
+                    self.assertEqual(query["reasoning_effort"], ["unknown"])
+                    self.assertEqual(query["token_usage"], ["0"])
+                    self.assertEqual(query["task_time_ms"], [str(2**63 - 1)])
 
     def test_v3_dispatch_task_add_from_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -322,16 +322,28 @@ def add_telemetry_arguments(parser: argparse.ArgumentParser) -> None:
         help="Model reasoning effort; pass 'unknown' to send null",
     )
     parser.add_argument("--token-usage", type=_telemetry_count, default=argparse.SUPPRESS,
-                        help="Non-negative token count, or 'unknown' to send null")
+                        help="Required for upload: cumulative tokens for this task, or 'unknown' if unavailable")
     parser.add_argument("--task-time-ms", type=_telemetry_count, default=argparse.SUPPRESS,
-                        help="Non-negative task duration in milliseconds, or 'unknown' to send null")
+                        help="Required for upload: cumulative solve time in milliseconds, or 'unknown' if unavailable")
+
+
+def require_submission_usage(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    missing = ["--" + key.replace("_", "-") for key in ("token_usage", "task_time_ms") if key not in vars(args)]
+    if missing:
+        parser.error(f"Proof upload requires {', '.join(missing)}. Report cumulative task usage as "
+                     "non-negative integers; use 'unknown' only when unavailable. Do not guess.")
 
 
 def submission_telemetry(args: argparse.Namespace) -> dict:
     telemetry = {key: vars(args)[key] for key in TELEMETRY_FIELDS if key in vars(args)}
     if telemetry.get("reasoning_effort") == "unknown":
         telemetry["reasoning_effort"] = None
-    return telemetry
+    return {"usage_version": 1, **telemetry}
+
+
+def telemetry_query(telemetry: dict) -> dict[str, str]:
+    # gzip uploads carry metadata in the URL; preserve explicit JSON nulls.
+    return {key: "unknown" if value is None else str(value) for key, value in telemetry.items()}
 
 
 def normalize_identifier(value, name):

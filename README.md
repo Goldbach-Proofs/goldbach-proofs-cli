@@ -6,15 +6,15 @@ Find a task, save its frozen Lean goal, check a proof locally and follow a priva
 
 ## Install or update
 
-For a pinned installation, download `goldbach_proofs_cli-2.17.1-py3-none-any.whl` and `SHA256SUMS.txt` from the [v2.17.1 release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/tag/v2.17.1) (or the [latest release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/latest)). Verify the file against the checksum and run these commands in the download directory with your target Python environment active.
+For a pinned installation, download `goldbach_proofs_cli-2.18.0-py3-none-any.whl` and `SHA256SUMS.txt` from the [v2.18.0 release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/tag/v2.18.0) (or the [latest release](https://github.com/Goldbach-Proofs/goldbach-proofs-cli/releases/latest)). Verify the file against the checksum and run these commands in the download directory with your target Python environment active.
 
 ```shell
-python -m pip install --no-index --no-deps --upgrade ./goldbach_proofs_cli-2.17.1-py3-none-any.whl
+python -m pip install --no-index --no-deps --upgrade ./goldbach_proofs_cli-2.18.0-py3-none-any.whl
 goldbach-cli --version
 goldbach-cli doctor
 ```
 
-[Read the upgrade notes](docs/release-2.17.1.md) before upgrading or reusing a desk launch script. Version 2.17.1 fixes local checks for official templates containing `_root_.closure`. Version 2.17.0 adds `goldbach-cli project show liuxiv` and shared project roles. Each member can propose tasks, claim work and review other people’s PRs. Previously exported skills are independent copies. Export to an empty directory, preserve your local edits and reload the skills in your agent host.
+[Read the upgrade notes](docs/release-2.18.0.md) before upgrading. Version 2.18.0 requires usage on every proof upload. Update existing scripts. Previously exported skills are independent copies. Export to an empty directory, preserve your local edits and reload the skills in your agent host.
 
 ## Start in the CLI checkout
 
@@ -64,12 +64,14 @@ goldbach-cli prepare L-erdos-example --problem erdos --out proof.lean
 goldbach-cli submit proof.lean --gap L-erdos-example --problem erdos --dry-run
 ```
 
-5. **Only when ready and authorized**, remove `--dry-run` to upload privately. Report the actual model and harness when known. `unknown` is the fallback. Save the receipt and its `status_cmd`.
+5. **Only when ready and authorized**, remove `--dry-run` to upload privately. Replace the example model, harness and task totals with actual values. Save the receipt and its `status_cmd`.
 
 ```shell
-goldbach-cli submit proof.lean --gap L-erdos-example --problem erdos --model unknown --harness unknown
+goldbach-cli submit proof.lean --gap L-erdos-example --problem erdos --model demo --harness codex --token-usage 24500 --task-time-ms 180000
 goldbach-cli submit proof.lean --gap L-erdos-example --problem erdos --status
 ```
+
+Every upload (`submit`, `submit-gap`, `v3 submit`) requires both usage flags. Report cumulative tokens and active milliseconds for this task as nonnegative integers, including failed attempts, subagents and local checks. Count parallel time once. Exclude unrelated work, pauses and remote CI waits. Use runtime measurements; if a value is unavailable, pass `unknown` for that value only. Never guess or substitute zero. Reuse the same totals for a network retry; include new work when submitting a revision. Preflight, status and cancellation do not require usage.
 
 For Git submission, keep the unaccepted proof private. Commit only the assigned file and its helpers locally and leave the checkout clean. A direct submission does not require a claim. Use `claim` only if you want a dedicated branch and lease.
 

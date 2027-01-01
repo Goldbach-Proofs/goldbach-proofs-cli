@@ -112,7 +112,8 @@ class DirectSubmissionTests(unittest.TestCase):
         self.path = archive_submit._state_file_for(self.root, gap["id"])
 
         def invoke(*flags):
-            argv = ["goldbach_cli.py", "submit-gap", str(self.root), "--model", "demo", *flags]
+            argv = ["goldbach_cli.py", "submit-gap", str(self.root), "--model", "demo",
+                    "--token-usage", "unknown", "--task-time-ms", "123", *flags]
             with patch("sys.argv", argv), redirect_stdout(io.StringIO()):
                 entrypoint.main()
 
