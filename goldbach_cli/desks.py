@@ -161,6 +161,13 @@ def validate_task_batch(slug, raw_tasks, *, seen_route_ids=()):
                 t_vis = str(titem.get("visibility") or "public").strip().lower()
                 if t_vis not in ("public", "reserve"):
                     errors.append(f"tasks[{idx}].visibility {t_vis!r}: must be 'public' or 'reserve'")
+                # The server accepts the inline flag and the legacy metadata form.
+                flags = [obj["challenge_only"] for obj in (titem, titem.get("metadata"))
+                         if isinstance(obj, dict) and "challenge_only" in obj]
+                if any(type(value) is not bool for value in flags):
+                    errors.append(f"tasks[{idx}].challenge_only: must be a JSON boolean")
+                elif len(set(flags)) > 1:
+                    errors.append(f"tasks[{idx}].challenge_only: conflicts with metadata.challenge_only")
                 if "points_base" in titem and titem["points_base"] is not None:
                     pb = titem["points_base"]
                     if isinstance(pb, bool) or not isinstance(pb, int) or pb < DEFAULT_TASK_POINTS_BASE or pb > MAX_TASK_POINTS_BASE:
