@@ -249,6 +249,44 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(call.call_args.args[0], "GET")
         self.assertIn("/api/v1/tasks?", call.call_args.args[1])
 
+    def test_routing_requires_boolean_flags_even_after_collecting_all_pages(self):
+        for fields in ({}, {"challenge_only": None}, {"challenge_only": 0}, {"challenge_only": "false"}):
+            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "routing.json"
+                rows = [{"id": "L-d-one", "desk": "d", "challenge_only": True}, {"id": "L-d-two", "desk": "d", **fields}]
+                out, err = io.StringIO(), io.StringIO()
+                page = json.dumps({"total": len(rows), "tasks": rows})
+                with patch.object(api, "call", return_value=(200, page)) as call, redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(api.main(["routing", "--desk", "d", "--out", str(path)]), 1)
+                self.assertFalse(path.exists())
+                result = json.loads(out.getvalue())
+                self.assertEqual(result["observation"], "INCOMPLETE")
+                self.assertTrue(result["coverage"]["complete"])
+                self.assertEqual(result["missing_flag_count"], 1)
+                self.assertFalse(result["claim_checked"])
+                summary = json.loads(err.getvalue().splitlines()[0])
+                self.assertFalse(summary["complete"])
+                self.assertIsNone(summary["written"])
+                self.assertIn("challenge_only", err.getvalue())
+                self.assertEqual([c.args[0] for c in call.call_args_list], ["GET"])
+
+    def test_routing_writes_complete_observations_without_claiming(self):
+        for flags, observation in (([], "EMPTY_DESK"), ([False], "NO_VISIBLE_CHALLENGE"),
+                                   ([True], "VISIBLE_CHALLENGES")):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "routing.json"
+                rows = [{"id": "L-d-one", "desk": "d", "challenge_only": flag} for flag in flags]
+                out, err = io.StringIO(), io.StringIO()
+                page = json.dumps({"total": len(rows), "tasks": rows})
+                with patch.object(api, "call", return_value=(200, page)), redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(api.main(["routing", "--desk", "d", "--out", str(path)]), 0)
+                self.assertEqual(out.getvalue(), "")
+                result = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(result["observation"], observation)
+                self.assertFalse(result["claim_checked"])
+                self.assertTrue(json.loads(err.getvalue())["complete"])
+                self.assertEqual(json.loads(err.getvalue())["written"], str(path))
+
     def test_auth_and_publisher_send_gzip_and_decode_compressed_responses(self):
         import gzip
         import publish_tasks as publisher
