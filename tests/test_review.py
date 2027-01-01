@@ -68,6 +68,33 @@ class ReviewTargets(unittest.TestCase):
             self.assertEqual(result["commit"], SHA)
             self.assertEqual([r["body"] for r in result["reviews"]], ["有效评语"])
 
+    def test_module_limit_uses_recent_reviews_across_pr_and_commit(self):
+        early, late = "2026-12-20T00:00:00Z", "2026-12-22T00:00:00Z"
+        for pr_time, comment_time, expected in (
+            (late, early, ["comment", "review"]),
+            (early, late, ["review", "comment"]),
+            (late, late, ["review", "comment"]),
+            (late, None, ["comment", "review"]),
+        ):
+            with (
+                self.subTest(pr_time=pr_time, comment_time=comment_time),
+                patch.object(review, "resolve_review_target", return_value=("commit", SHA, TASK["file"])),
+                patch.object(review, "fetch_associated_pr_reviews", return_value=[
+                    {"body": "[agent-review] review", "submitted_at": pr_time},
+                    {"body": "[agent-review] removed", "state": "DISMISSED", "submitted_at": late},
+                ]),
+                patch.object(review, "fetch_commit_comments", return_value=[
+                    {"body": "[agent-review] comment", "created_at": comment_time},
+                    {"body": "ordinary comment", "created_at": late},
+                ]),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                review.read_reviews(TASK["module"], 2)
+                review.read_reviews(TASK["module"], 1)
+                both, latest = (json.loads(line)["reviews"] for line in out.getvalue().splitlines())
+                self.assertEqual([r["body"] for r in both], expected)
+                self.assertEqual(latest, both[-1:])
+
     def test_wrong_task_or_unverified_path_never_reaches_github(self):
         with (
             patch.object(review, "workspace_gaps", return_value=()),
