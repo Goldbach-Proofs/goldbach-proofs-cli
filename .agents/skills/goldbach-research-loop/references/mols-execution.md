@@ -31,7 +31,7 @@ R22–R23 的证书接口及数据接线保留为辅助成果，原轮号与证�
    **旧审核记录。** 保留原件，在新文件生成模板。补做缺失的粒度判断。同一请求内增删题或更改其他题的目标、导入、依赖、来源、双语题面或说明等会改变独审和查重指纹。重新核对受影响的门，无需重复完成仍有效的 Lean 检查。分批提交时仍须在附件中覆盖整波，不得靠分批跳过比较。
 
 3. dedupe 门填写 detail 字段 dedupe：remaining_work、judgment、nearby（reference、relation、comparison、disposition）及 sources。必有 desk_all、across_desks（两者全态、pre_release、本地核验策略 24 小时内）、locked_and_local、literature、batch。每项填写 scope、version、checked_at、expected、actual、pagination_complete、outcome、evidence_sha256、failed_requests。保留真正失败请求；补齐须举同请求重试证据，写 RETRIED_COMPLETE 与 recovery_evidence（已绑定的 SHA）；补充来源失败如无碍需有 nonimpact_reason。零命中不自动证明数学不重复；必查缺口不能删成补充。
-4. scope 门引用同结构的结果范围记录。lean 门绑定 toolchain、dependency_revision、stub_sha256、exit_code 和 extracted_statement_sha256。按[题面模板](statement-and-text-rules.md)逐字节核对题号对应的完整目标，保留原始换行。texts_score 门用 text_score 填 hard_errors、points_base、band、rubric_revision，保留五档与双语人工复核。authorization 记录批准来源 reference 与 actions（preview/commit），不会向站点授权。Track A 的 track_a_proof 签认完整证明依据。Track B 的 track_b_open 签认仍开放、目标紧致化和正反交付，不要求证出。独立的 track_b_routing 必须核同台动态入口、默认推荐/常规领题排除及主动研究选领。
+4. scope 门引用同结构的结果范围记录。lean 门绑定 toolchain、dependency_revision、stub_sha256、exit_code 和 extracted_statement_sha256。按[题面模板](statement-and-text-rules.md)逐字节核对题号对应的完整目标，保留原始换行。texts_score 门用 text_score 填 hard_errors、points_base、band、rubric_revision，保留五档与双语人工复核。authorization 记录批准来源 reference 与 actions（preview/commit），不会向站点授权。Track A 的 track_a_proof 签认完整证明依据。Track B 的 track_b_open 签认仍开放、目标紧致化和正反交付，不要求证出。独立的 track_b_routing 按[首题分流证据](first-challenge.md)核动态入口、默认混合展示、普通列表过滤、自动和候选领取排除及指定 ID 选择。
 5. 离线先跑 py -3 -X utf8 scripts/mols_release_gate.py preview PAYLOAD --review REVIEW。全部合格且当前授权明确才能使用正常的预演，预演不保证只读。写回 preview 门的 request_sha256 和原始已验收回执（同步须按复核指南 §4.4 逐项比对全部已发送字段及题面哈希；异步必须保留同 job 的 intake、终态，回执能证明是 dry-run 且终态逐题可绑定；仅 checking 或公开终态不带足够字段就保持 UNKNOWN，不重投）。先跑离线 commit，再设置 GOLDBACH_RELEASE_REVIEW 为该记录路径，才按现有步骤提交并逐字段回读。一次 HTTP 包内有一题被阻断则不发该包；互不依赖的合格题在单独、重新绑定并正确预演的小包可继续。查是否反复有 in-flight job 的原已批准清单要求仍有效。
 
 ## 3. 单题回接、恢复与计功
@@ -43,4 +43,4 @@ R22–R23 的证书接口及数据接线保留为辅助成果，原轮号与证�
 
 ## 4. 本次 Track B 的状态
 
-公开契约的源码展示有独立挑战标志及不同推荐、自动/shortlist、指定 ID 路径；ready_only 主要是依赖就绪，不等价于自动领取。2026-12-14 23:50 UTC 只读全态返回 96/96（84 proved、12 open）；12 个开放 target 均 challenge_only=false。此前同台默认与 include_challenges 两次只读均是同 12 项；另一题台的 seed/部分请求不能证明 MOLS 动态创建行为。当前 Track B 是 UNKNOWN，而不是已分流、也不是断言站点一定做不到。需要同版本动态正控与正式公开契约或同等部署证据，显示新动态 B 合法设置、回读并隔离默认候选和常规领题，研究入口能主动选；不拿试发、试领或改旧题来补证。合格 A 和原授权内的内部研究不受此 B 缺口阻断。
+以下记录仅反映当时的旧接口，当前发布按[首题分流证据](first-challenge.md)执行。公开契约的源码展示有独立挑战标志及不同推荐、自动/shortlist、指定 ID 路径；ready_only 主要是依赖就绪，不等价于自动领取。2026-12-14 23:50 UTC 只读全态返回 96/96（84 proved、12 open）；12 个开放 target 均 challenge_only=false。此前同台默认与 include_challenges 两次只读均是同 12 项；另一题台的 seed/部分请求不能证明 MOLS 动态创建行为。当前 Track B 是 UNKNOWN，而不是已分流、也不是断言站点一定做不到。需要同版本动态正控与正式公开契约或同等部署证据，显示新动态 B 合法设置、回读并隔离默认候选和常规领题，研究入口能主动选；不拿试发、试领或改旧题来补证。合格 A 和原授权内的内部研究不受此 B 缺口阻断。

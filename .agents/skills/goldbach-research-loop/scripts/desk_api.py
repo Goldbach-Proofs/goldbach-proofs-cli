@@ -35,9 +35,10 @@ def call(method, path, body=None, dry_run=False, retries=4, tok=None):
     """
     is_task, query_preview = release_gate.request_path(path)
     method = method.upper()
+    plan = None
     if method == "POST" and is_task:
         try:
-            release_gate.enforce(body, desk_auth.require_base(), not (dry_run or query_preview))
+            plan = release_gate.enforce(body, desk_auth.require_base(), not (dry_run or query_preview))
         except ValueError as err:
             return -1, str(err)
     url = desk_auth.require_base() + path
@@ -57,6 +58,11 @@ def call(method, path, body=None, dry_run=False, retries=4, tok=None):
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
+    if plan:
+        try:
+            plan.before_send(urllib.request.urlopen)
+        except ValueError as err:
+            return -1, str(err)
     delay = 4.0
     for attempt in range(retries):
         req = desk_auth.request(url, method, headers, data)
@@ -110,7 +116,8 @@ def unwrap(d, keys=("tasks", "items", "data", "results")):
 PAGE = 50           # full-payload /api/v1/tasks is capped at 50 rows; use summary=1 for up to 200
 
 
-def fetch_all_tasks(status=None, limit=PAGE, attempts=5, query=None, summary=False, desk=None, page_delay=0.25):
+def fetch_all_tasks(status=None, limit=PAGE, attempts=5, query=None, summary=False, desk=None, page_delay=0.25,
+                    *, exclude_challenges=False):
     """Page through /api/v1/tasks and return (rows_by_id, report).
 
     `status` must be given explicitly for anything other than open, because the
@@ -135,6 +142,8 @@ def fetch_all_tasks(status=None, limit=PAGE, attempts=5, query=None, summary=Fal
         q = "/api/v1/tasks?limit=%d&offset=%d" % (limit, off)
         if summary:
             q += "&summary=1"
+        if exclude_challenges:
+            q += "&exclude_challenges=1"
         if desk:
             q += "&desk=" + urllib.parse.quote(desk, safe="")
         if status:
@@ -309,11 +318,17 @@ def _parser():
         p.add_argument("--desk", required=name == "routing", help="one desk slug, e.g. erdos")
         if name in ("tasks", "routing"):
             p.add_argument("--out", help="save a new UTF-8 JSON file only for a complete read")
+        if name == "routing":
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--first", metavar="BATCH", help="collect a first-challenge baseline")
+            mode.add_argument("--verify", metavar="BATCH", help="verify published targets on this desk")
+            p.add_argument("--contract", help="reviewed deployment contract JSON")
+            p.add_argument("--collector", help="identity collecting the observations")
         if name in ("tasks", "search"):
             p.add_argument("--status", choices=("all", "open", "proved", "refuted", "closed"),
                            default="open" if name == "tasks" else "all")
             p.add_argument("--limit", type=int, default=PAGE, help="page size, not a total cap (1..50)")
-            p.add_argument("--summary", action="store_true", help="allow pages up to 200, omitting full statements and challenge flags")
+            p.add_argument("--summary", action="store_true", help="allow pages up to 200, omitting full statements")
         if name == "catalogue":
             p.add_argument("--full", action="store_true")
             p.add_argument("--proved", action="store_true")
@@ -361,6 +376,20 @@ def main(argv):
         return 0
 
     if cmd == "routing":
+        if args.first or args.verify:
+            import challenge_routing
+            try:
+                proof = challenge_routing.collect(args, desk_auth.require_base(), call, fetch_all_tasks)
+                emit(json.dumps(proof, ensure_ascii=False, indent=2), args.out)
+                if args.verify:
+                    challenge_routing.acknowledge(proof)
+                print("Routing observation SHA-256:", release_gate.digest(proof), file=sys.stderr)
+                return 0
+            except (OSError, ValueError, TypeError) as exc:
+                print("Routing HOLD:", exc, file=sys.stderr)
+                return 1
+        if args.contract or args.collector:
+            parser.error("choose --first or --verify for reviewed routing evidence")
         from parent_target import routing_observation
         rows, report = fetch_all_tasks("all", desk=desk)
         result = routing_observation(desk, rows, report)

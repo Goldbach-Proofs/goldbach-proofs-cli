@@ -3,10 +3,10 @@ name: goldbach-research-loop
 description: >-
   在已有 Goldbach 研究台上拆解母题、查重、制作与复核双语 Lean 任务、评分、按审批分批发题、巡检和回接社区证明。Use for research planning, task publication, first challenge routing, and read-only reintegration. 单题解答或提交用 goldbach-cli，新建研究台用 goldbach-desk-launch。
 metadata:
-  version: "3.4"
+  version: "3.4.1"
 ---
 
-# 在已有研究台推进研究（Research Loop v3.4）
+# 在已有研究台推进研究（Research Loop v3.4.1）
 
 先确认本轮要回答的数学问题、能改变决定的最小检验和用户授权的操作。准确区分本地草稿、只读核对、联网预演、正式发布、接收证明与代入母题。调用脚本前确认目标站点和台名。研究暂停时保留已做工作，仅按要求静态回放。
 
@@ -61,10 +61,10 @@ python scripts/mols_release_gate.py preview batch.json --review review.json
 
 ## 三、只在获准时发布
 
-1. 预演与正式发布分别获得授权，使用同一批次文件。设置 `GOLDBACH_RELEASE_REVIEW` 为对应的审核文件。做完纸审、独立复核、锁版 Lean、查重和评分后，先让离线 `preview` 通过。新台首道开放目标参见[首题分流证据](references/first-challenge.md)，可只读执行 `python scripts/desk_api.py routing --desk erdos`。空列表无法证实普通领取排除，不能为验收试领或发送测试题。
+1. 预演与正式发布分别获得授权，使用同一批次文件。设置 `GOLDBACH_RELEASE_REVIEW` 为对应的审核文件。做完纸审、独立复核、锁版 Lean、查重和评分后，先让离线 `preview` 通过。动态台首批开放目标按[首题分流证据](references/first-challenge.md)用 `routing --first` 核实部署与同台基线，取证和独立签认分开。不能为验收试领或发送测试题。
 2. 确认需要联网预演后执行 `python scripts/desk_api.py post batch.json`。核对预演内容，保留回执并补入审核材料。`route`、`patch`、`close` 是立即写入的独立操作，不能当成预演。
 3. 获准正式发布后，先执行本地 `python scripts/mols_release_gate.py commit batch.json --review review.json`。全部必需检查通过才可执行 `python scripts/desk_api.py post batch.json --commit`。不要用另一个客户端重复发送或绕过检查。
-4. `checking` 只表示已排队。用 `python scripts/desk_api.py job job_example --wait` 查询原作业，替换为真实编号。只有 `state=completed` 且 `result.verdict=accepted` 才是作业通过。按 ID 逐题执行 `python scripts/publish_tasks.py read L-erdos-example --expect batch.json` 并填写[续查清单](references/approved-queue.md)。按实际可见性报告结果。
+4. `checking` 只表示已排队。用 `python scripts/desk_api.py job job_example --wait` 查询原作业，替换为真实编号。只有 `state=completed` 且 `result.verdict=accepted` 才是作业通过。按 ID 逐题执行 `python scripts/publish_tasks.py read L-erdos-example --expect batch.json` 并填写[续查清单](references/approved-queue.md)。首批挑战题还须对原批次运行 `routing --verify`。保存同台回读后才继续下一批挑战题。按实际可见性报告结果。
 5. 限流遵守 `Retry-After`。写请求超时、拒绝或回执模糊时先查原作业和题号，避免自动重发。`statement`、`module`、`file` 发布即冻结。纠错须经批准另发更正版并处理旧题。
 
 ## 四、验收、代入与下一步

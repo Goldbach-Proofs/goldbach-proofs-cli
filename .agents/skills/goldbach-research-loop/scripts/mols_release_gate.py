@@ -255,7 +255,7 @@ def verify_preview(check, evidence, body):
     raise ValueError("no accepted exact preview receipt: " + reason)
 
 
-def check_one(body, base, task, record, root, commit, now):
+def check_one(body, base, task, record, root, commit, now, *, preparing=True):
     desk, _ = split(body)
     mols = is_mols(task, desk)
     if (not badge(task, "desk", "id", "statement", "route_id", "module", "file", "program", "source")
@@ -367,12 +367,17 @@ def check_one(body, base, task, record, root, commit, now):
                         or detail["band"] != band):
                     raise ValueError("bilingual text/rubric binding incomplete")
             if name == "track_b_routing":
+                from challenge_routing import check_review, check_manual_review
                 routing = check.get("routing")
-                if (not isinstance(routing, dict) or routing.get("desk") != task["desk"]
+                if isinstance(routing, dict) and "mode" in routing:
+                    check_review(check, content, body, base.rstrip("/"), task["desk"], authors, now)
+                elif (not isinstance(routing, dict) or routing.get("desk") != task["desk"]
                         or routing.get("cohort") != "dynamic"
                         or not badge(routing, "contract_revision")
                         or any(routing.get(k) != "PASS" for k in ROUTING_CHECKS)):
                     raise ValueError("same-desk dynamic research pool behavior not proved")
+                elif preparing:
+                    check_manual_review(check, content, base.rstrip("/"), task["desk"], authors, now)
             if name == "authorization":
                 authorization = check.get("authorization")
                 action = "commit" if commit else "preview"
@@ -389,18 +394,25 @@ def check_one(body, base, task, record, root, commit, now):
     return errors
 
 
-def issues(body, base, commit, review_path=None, now=None, *, all_desks=False):
-    """Legacy MOLS-only diagnostics by default. CLI and both clients check every row."""
+def issues(body, base, commit, review_path=None, now=None, *, all_desks=False, historical=False):
+    """Only offline replay at a supplied timestamp can request v3.4 diagnostics."""
+    if historical and now is None:
+        raise ValueError("historical review requires the original reference time")
+    return _review(body, base, commit, review_path, now, all_desks=all_desks, preparing=not historical)[0]
+
+
+def _review(body, base, commit, review_path, now=None, *, all_desks=True, preparing=True):
+    """Both command-line release checks and HTTP clients use the same active review."""
     desk, tasks = split(body)
     targets = tasks if all_desks else [t for t in tasks if is_mols(t, desk)]
     if not targets:
-        return {}
+        return {}, None
     if isinstance(body, dict) and "tasks" in body and set(body) - {"desk", "tasks"}:
-        return {str(t.get("id")): ["unreviewed task-envelope fields"] for t in targets}
+        return {str(t.get("id")): ["unreviewed task-envelope fields"] for t in targets}, None
     now = now or datetime.now(timezone.utc)
     location = review_path if review_path is not None else os.environ.get("GOLDBACH_RELEASE_REVIEW")
     if not location:
-        return {str(t.get("id")): ["GOLDBACH_RELEASE_REVIEW is required"] for t in targets}
+        return {str(t.get("id")): ["GOLDBACH_RELEASE_REVIEW is required"] for t in targets}, None
     path = Path(location)
     try:
         doc = load(path)
@@ -409,15 +421,16 @@ def issues(body, base, commit, review_path=None, now=None, *, all_desks=False):
                 or doc.get("base") != base.rstrip("/") or not isinstance(doc.get("tasks"), dict)):
             raise ValueError("wrong release schema/site; requires exact target host")
     except (OSError, ValueError) as e:
-        return {str(t.get("id")): [str(e)] for t in targets}
+        return {str(t.get("id")): [str(e)] for t in targets}, None
     result = {}
+    plan = None
     ids = [t.get("id") for t in tasks]
     for t in targets:
         key = str(t.get("id"))
         try:
             if ids.count(t.get("id")) != 1:
                 raise ValueError("duplicate candidate id")
-            errors = check_one(body, base, t, doc["tasks"].get(key), path.parent, commit, now)
+            errors = check_one(body, base, t, doc["tasks"].get(key), path.parent, commit, now, preparing=preparing)
         except (ValueError, TypeError, KeyError) as e:
             errors = [str(e)]
         if errors:
@@ -425,15 +438,20 @@ def issues(body, base, commit, review_path=None, now=None, *, all_desks=False):
     if all_desks and not result:
         try:
             validate_dependencies(tasks)
-        except ValueError as exc:
+            if preparing and any(t.get("role") == "target" for t in tasks):
+                from challenge_routing import guard_batch
+                plan = guard_batch(body, base, doc)
+        except (OSError, ValueError) as exc:
             result["batch"] = [str(exc)]
-    return result
+    return result, plan if commit else None
 
 
 def enforce(body, base, commit, review_path=None):
-    bad = issues(body, base, commit, review_path, all_desks=True)
+    """Return an optional deployment check for the caller to run just before sending."""
+    bad, plan = _review(body, base, commit, review_path)
     if bad:
         raise ValueError("Release blocked (no task request sent): " + json.dumps(bad, ensure_ascii=False))
+    return plan
 
 
 ROUTING_CHECKS = ("research_opt_in", "ordinary_recommendation_excluded",
@@ -501,6 +519,19 @@ def _gate_scaffold(gate_name, task, desk, body, batch_ids):
     return {}
 
 
+def bind_routing(review, body, observation, approval):
+    """Attach the collector's file and a separate review. Never create a PASS."""
+    paths = [Path(observation).resolve(), Path(approval).resolve()]
+    obs, decision = (load(p) for p in paths)
+    evidence = [{"path": str(p), "sha256": raw_hash(p.read_bytes())} for p in paths]
+    for row in split(body)[1]:
+        if row.get("role") == "target":
+            check = review["tasks"][row["id"]]["gates"]["track_b_routing"]
+            check.update({k: decision[k] for k in ("status", "reviewer", "checked_at", "judgment")})
+            check.update(evidence=evidence, routing={"mode": obs["mode"], "desk": obs["desk"],
+                         "cohort": "dynamic", "contract_revision": obs["contract"]["contract_revision"]})
+
+
 def skeleton(body, base):
     desk, rows = split(body)
     validate_dependencies(rows)
@@ -527,10 +558,20 @@ if __name__ == "__main__":
     parser.add_argument("--base", default=os.environ.get("GOLDBACH_BASE") or "https://www.goldbach.tech")
     parser.add_argument("--out", help="save a new UTF-8 JSON file")
     parser.add_argument("--review")
+    parser.add_argument("--routing", help="attach desk_api.py routing evidence to a template")
+    parser.add_argument("--approval", help="reviewer's approval of this observation and batch")
     args = parser.parse_args()
+    if (args.routing or args.approval) and not (args.routing and args.approval and args.action == "template"):
+        parser.error("use --routing and --approval together with template")
     raw = load(args.payload)
     if args.action == "template":
-        emit(json.dumps(skeleton(raw, args.base), ensure_ascii=False, indent=2), args.out)
+        review = skeleton(raw, args.base)
+        if args.routing:
+            try:
+                bind_routing(review, raw, args.routing, args.approval)
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                parser.error(f"cannot bind routing evidence: {exc}")
+        emit(json.dumps(review, ensure_ascii=False, indent=2), args.out)
     else:
         blocked = issues(raw, args.base, args.action == "commit", args.review, all_desks=True)
         emit(json.dumps({"status": "HOLD" if blocked else "PASS", "blocked": blocked},
