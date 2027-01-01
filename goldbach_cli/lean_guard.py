@@ -563,7 +563,7 @@ def install_pre_push_hook(git_dir):
             "      case \"$local_ref\" in\n"
             "        refs/heads/goldbach/*)\n"
             "          echo \"Blocked push of unverified proof branch '$local_ref' to GitHub.\" >&2\n"
-            "          echo \"Use the same Goldbach CLI as for claim to submit confidentially: submit --model <MODEL> --harness <HARNESS>\" >&2\n"
+            "          echo \"Use the same Goldbach CLI as for claim to submit confidentially: submit --model <MODEL> --harness <HARNESS> --token-usage <TOKENS> --task-time-ms <MS>\" >&2\n"
             "          echo \"(Set GOLDBACH_ALLOW_PUBLIC_PUSH=1 only if intentionally opening a public PR.)\" >&2\n"
             "          exit 1\n"
             "          ;;\n"

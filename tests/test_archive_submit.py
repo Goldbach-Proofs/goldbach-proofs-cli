@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import gzip
 import io
 import json
@@ -364,12 +363,11 @@ class ArchiveSubmitTests(unittest.TestCase):
         gap = {"id": "L-goldbach-cut-43eedbd602c52072bc2f63c4", "module": module, "file": entry, "statement": "True"}
         fields = {"reasoning_effort", "token_usage", "task_time_ms"}
         cases = [
-            ([], {}),
             (["--reasoning-effort", "high", "--token-usage", "0", "--task-time-ms", "42"],
              {"reasoning_effort": "high", "token_usage": 0, "task_time_ms": 42}),
             (["--reasoning-effort", "unknown", "--token-usage", "unknown", "--task-time-ms", "unknown"],
              dict.fromkeys(fields)),
-            (["--task-time-ms", "0"], {"task_time_ms": 0}),
+            (["--token-usage", "unknown", "--task-time-ms", "0"], {"token_usage": None, "task_time_ms": 0}),
             (["--token-usage", str(2**63 - 1), "--task-time-ms", str(2**63 - 1)],
              {"token_usage": 2**63 - 1, "task_time_ms": 2**63 - 1}),
         ]
@@ -407,25 +405,39 @@ class ArchiveSubmitTests(unittest.TestCase):
                     if v3:
                         url = urlsplit(request.full_url)
                         self.assertTrue(url.path.endswith("/api/v1/submissions"))
-                        if expected:
-                            self.assertEqual(request.get_header("Content-type"), "application/json")
-                            meta = json.loads(request.data)
-                            self.assertNotIn("agent", meta)
-                            self.assertEqual(meta["compile_profile"], "8j1t")
-                            self.assertEqual(meta["files"][0]["path"], entry)
-                            self.assertEqual(base64.b64decode(meta["files"][0]["content_b64"]), source)
-                        else:
-                            self.assertEqual(request.get_header("Content-type"), "application/gzip")
-                            self.assertEqual(request.data, tgz.read_bytes())
-                            meta = {key: values[0] for key, values in parse_qs(url.query).items()}
-                            self.assertEqual(meta["compile_profile"], "8j1t")
+                        self.assertEqual(request.get_header("Content-type"), "application/gzip")
+                        self.assertEqual(request.data, tgz.read_bytes())
+                        meta = {key: values[0] for key, values in parse_qs(url.query).items()}
+                        self.assertEqual(meta["compile_profile"], "8j1t")
+                        self.assertEqual(meta["usage_version"], "1")
+                        expected = {k: "unknown" if v is None else str(v) for k, v in expected.items()}
                     else:
                         self.assertTrue(request.full_url.endswith("/api/desk/submit-direct"))
                         body = json.loads(request.data)
                         self.assertFalse(fields.intersection(body))
                         meta = body["agent"]
+                        self.assertEqual(meta["usage_version"], 1)
                     self.assertEqual(meta["model"], "m1")
                     self.assertEqual({key: meta[key] for key in fields.intersection(meta)}, expected)
+
+    def test_missing_usage_rejected_before_network_or_git(self) -> None:
+        for command in (["submit"], ["submit", "7"], ["submit", "proof.lean"], ["submit-gap", "proof.zip"],
+                        ["v3", "submit", "L-erdos-demo", "proof.lean", "--skip-preflight"]):
+            for extra in ([], ["--token-usage", "0"], ["--task-time-ms", "unknown"]):
+                with (
+                    self.subTest(command=command, extra=extra),
+                    patch("sys.argv", ["goldbach_cli.py", *command, *extra]),
+                    patch.object(entrypoint, "command", side_effect=AssertionError),
+                    patch.object(entrypoint, "submit_gap_archive", side_effect=AssertionError),
+                    patch("goldbach_cli.v3_control.build_client", side_effect=AssertionError),
+                    redirect_stderr(io.StringIO()) as err,
+                    self.assertRaises(SystemExit) as failure,
+                ):
+                    entrypoint.main()
+                self.assertEqual(failure.exception.code, 2)
+                for flag in ("--token-usage", "--task-time-ms"):
+                    if flag not in extra:
+                        self.assertIn(flag, err.getvalue())
 
     def test_submit_gap_rejects_invalid_telemetry(self) -> None:
         for flag, value in (
@@ -453,7 +465,7 @@ class ArchiveSubmitTests(unittest.TestCase):
         file = "lean/Conjectures/Goldbach/Demo.lean"
         head = "a" * 40
         base_agent = {"model": "demo", "harness": "codex", "harness_version": "v1"}
-        telemetry = {"reasoning_effort": "high", "token_usage": None, "task_time_ms": 0}
+        telemetry = {"usage_version": 1, "reasoning_effort": "high", "token_usage": None, "task_time_ms": 0}
         flags = ["--reasoning-effort", "high", "--token-usage", "unknown", "--task-time-ms", "0"]
         for private in (False, True):
             with self.subTest(private=private), tempfile.TemporaryDirectory() as tmp:
@@ -493,7 +505,8 @@ class ArchiveSubmitTests(unittest.TestCase):
                     opener.side_effect = lambda *a, **kw: io.BytesIO(
                         b'{"submission_id":"demo","already_received":true}'
                     )
-                    for extra, expected in (([], base_agent), (flags, base_agent | telemetry), ([], base_agent | telemetry)):
+                    expected = base_agent | telemetry
+                    for attempt, extra in enumerate((flags, flags[2:], flags)):
                         run(extra)
                         request = opener.call_args.args[0]
                         self.assertTrue(request.full_url.endswith("/api/desk/submit"))
@@ -503,12 +516,15 @@ class ArchiveSubmitTests(unittest.TestCase):
                         self.assertFalse(telemetry.keys() & body.keys())
                         state = json.loads(lease.read_text(encoding="utf-8"))
                         self.assertEqual(state["agent"], expected)
-                        if not extra and expected == base_agent:
-                            state.pop("submitted_head")  # Start a fresh submission with telemetry.
+                        if attempt == 1:  # Recover a pre-v1 receipt after upgrading.
+                            state["agent"].pop("usage_version")
+                            state["agent"].pop("token_usage")
                         state.pop("requested")  # Simulate an incomplete final step on retry.
                         lease.write_text(json.dumps(state), encoding="utf-8")
                     with self.assertRaisesRegex(SystemExit, "metadata is frozen"):
-                        run(["--reasoning-effort", "unknown"])
+                        run(["--reasoning-effort", "unknown", *flags[2:]])
+                    with self.assertRaisesRegex(SystemExit, "metadata is frozen"):
+                        run(["--token-usage", "1", "--task-time-ms", "0"])
                     self.assertEqual(opener.call_count, 3)
 
     def test_submit_gap_inflight_resubmit_rotates_token_and_supports_cancel(self) -> None:
@@ -580,7 +596,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                 )
                 buf1 = io.StringIO()
                 with (
-                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "8j1t"]),
+                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "8j1t", "--token-usage", "1", "--task-time-ms", "2"]),
                     redirect_stdout(buf1),
                 ):
                     entrypoint.main()
@@ -593,7 +609,7 @@ class ArchiveSubmitTests(unittest.TestCase):
                 # 2. Same proof archive, switching --compile-profile to 2j1t auto-rotates token without needing --replace
                 buf2 = io.StringIO()
                 with (
-                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "2j1t"]),
+                    patch("sys.argv", ["goldbach_cli.py", "submit-gap", str(tgz), "--model", "m1", "--harness", "codex", "--compile-profile", "2j1t", "--token-usage", "1", "--task-time-ms", "2"]),
                     redirect_stdout(buf2),
                 ):
                     entrypoint.main()

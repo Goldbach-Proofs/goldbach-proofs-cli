@@ -57,7 +57,8 @@ goldbach-cli imports GreenTao --limit 10 --json
 
 - 单文件可从任务推导入口。多文件按 `gap.file` 放置入口，辅助 Lean 文件在同名子目录。Git 只读已提交内容，确保工作区干净。`--dry-run` 会联网核对目标，不上传证明，也不能证明 Lean 已通过。
 - 清理 `sorry`、`admit`、`axiom`、`native_decide`、`bv_decide`、不允许的宏和选项，检查注释里的禁用标记。取模用 `n % 2` 或 `Nat.mod`。避免大范围枚举配合 `try decide`。在项目内实际编译。需要内核重放时，在预检上加 `--leck --project ./lean`，这可能下载工具并构建项目，须使用与提交内容一致的源文件。
-- 获准上传且检查通过后，前三条使用同一条预检命令去掉 `--dry-run`，并加 `--model unknown --harness unknown`，有真实信息时填写准确的模型和运行工具，必要时先查 `goldbach-cli models --offline`。v3 用具备 `submit` 权限的账号、对应 `v3 prepare` 目标和 `v3 submit`，按返回的提交 ID 跟踪。
+- 获准上传且检查通过后，前三条使用同一条预检命令去掉 `--dry-run`。v3 用具备 `submit` 权限的账号、对应 `v3 prepare` 目标和 `v3 submit`，按返回的提交 ID 跟踪。
+- 所有正式上传都加 `--model MODEL_ID --harness HARNESS --token-usage TOKENS --task-time-ms MS`，替换为实际模型、工具、本题累计 Token 和有效解题毫秒数。从运行环境读取本题统计，计入失败尝试、修复、本地验证及子 Agent，不重复计算并行时间，不包含其他题目、暂停和远端 CI 等待。两项用量分别传非负整数，确实无法取得的项显式填 `unknown`，禁止估算或以 0 代替。网络重试保持原值，修复后提交累计值。
 - 路径提交优先照抄返回的 `status_cmd`，保护本地 `.submit-state-*.json`。收到回执或进入队列只说明已接收请求。核验结果、当前审核阶段和实际入账积分分开报告。遇到超时先查回执，拒绝后按诊断修改，勿盲目重交、`--replace` 或撤回。
 
 ## 协作与故障恢复

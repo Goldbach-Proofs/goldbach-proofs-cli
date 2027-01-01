@@ -29,7 +29,8 @@ from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from ._version import __version__
 from .config import (
-    COMPILE_PROFILES, DEFAULT_SITE, GAP_ID, SITE, add_telemetry_arguments, site_name, submission_telemetry, utf8_stdio,
+    COMPILE_PROFILES, DEFAULT_SITE, GAP_ID, SITE, add_telemetry_arguments, require_submission_usage,
+    site_name, submission_telemetry, telemetry_query, utf8_stdio,
 )
 from .http_auth import LEGACY_SITES, load_latest_cached_contributor_pass
 from .lean_guard import (
@@ -790,8 +791,6 @@ def cmd_submit(args: argparse.Namespace) -> None:
     compile_profile = getattr(args, "compile_profile", "auto") or "auto"
     telemetry = submission_telemetry(args)
     if len(files) > 1 or sum(len(v) for v in files.values()) > 256 * 1024:
-        if telemetry:
-            raise SystemExit("v3 submit telemetry requires JSON (one file up to 256 KiB); omit telemetry flags to submit as gzip.")
         gz_payload = pack_gbdl_v2(files)
         params = {
             "task_id": args.task_id,
@@ -799,6 +798,7 @@ def cmd_submit(args: argparse.Namespace) -> None:
             "model": args.model,
             "harness": args.harness,
             "harness_version": args.harness_version,
+            **telemetry_query(telemetry),
         }
         if compile_profile != "auto":
             params["compile_profile"] = compile_profile
@@ -1686,6 +1686,8 @@ def main(argv: list[str] | None = None, *, prog: str = "gb") -> None:
     utf8_stdio()
     parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
+    if args.cmd == "submit":
+        require_submission_usage(parser, args)
     try:
         args.func(args)
     except ApiError as exc:

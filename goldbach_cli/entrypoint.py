@@ -33,6 +33,7 @@ from .config import (
     load_lease,
     normalize_identifier,
     pending_claim_path,
+    require_submission_usage,
     submission_telemetry,
     utf8_stdio,
 )
@@ -474,6 +475,8 @@ def main():
         if (args.status or args.cancel) and (args.v3_token or args.replace or args.leck):
             parser.error("Desk --status/--cancel cannot be combined with --v3-token, --replace or --leck. "
                          "For v3 use v3 status or v3 cancel with the submission ID.")
+        if not (args.status or args.cancel or args.dry_run):
+            require_submission_usage(parser, args)
     if args.action == "v3":
         v3_control_main(args.v3_args, prog=f"{prog} v3")
         return

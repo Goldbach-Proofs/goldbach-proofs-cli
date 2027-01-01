@@ -35,7 +35,7 @@ class ReceiptTests(unittest.TestCase):
             with self.subTest(change=change), patch.object(v3, "build_client", return_value=client), (
                 patch.object(v3, "collect_submission_files", side_effect=AssertionError)
             ), self.assertRaisesRegex(SystemExit, "prepare"):
-                v3.main(["submit", "L-erdos-demo", "test.lean", "--skip-preflight"])
+                v3.main(["submit", "L-erdos-demo", "test.lean", "--skip-preflight", "--token-usage", "0", "--task-time-ms", "0"])
             client.request.assert_called_once()
 
     def test_submit_uses_receipt_id_even_when_history_cannot_be_saved(self):
@@ -48,7 +48,7 @@ class ReceiptTests(unittest.TestCase):
             with patch.object(v3, "build_client", return_value=client), (
                 patch.object(v3, "record_local_submission", side_effect=PermissionError)
             ), redirect_stdout(out), redirect_stderr(err):
-                v3.main(["submit", "L-erdos-demo", str(src)])
+                v3.main(["submit", "L-erdos-demo", str(src), "--token-usage", "0", "--task-time-ms", "0"])
             self.assertEqual(json.loads(out.getvalue())["submission_id"], "sub_abc")
             self.assertIn("v3 status sub_abc", err.getvalue())
             self.assertEqual(client.request.call_count, 3)

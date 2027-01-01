@@ -368,7 +368,8 @@ class PathSubmissionCommands(unittest.TestCase):
 
     def test_legacy_path_alias_cannot_turn_digits_into_a_pr_number(self):
         with patch.object(entrypoint, "submit_gap_archive", return_value=0) as submit:
-            invoke("submit-gap", "1234", "--model", "DEMO", "--harness", "codex", "--harness-version", "V2")
+            invoke("submit-gap", "1234", "--model", "DEMO", "--harness", "codex", "--harness-version", "V2",
+                   "--token-usage", "unknown", "--task-time-ms", "unknown")
             args = submit.call_args.args[0]
             self.assertEqual(args.archive, Path("1234"))
             self.assertEqual((args.model, args.harness, args.harness_version), ("demo", "codex", "v2"))
@@ -381,7 +382,7 @@ class PathSubmissionCommands(unittest.TestCase):
         ):
             for extra in ([], ["--cancel"], ["--replace"]):
                 with self.subTest(extra=extra), self.assertRaisesRegex(SystemExit, "another account"):
-                    invoke(*self.args, "--handle", "Bob", *extra)
+                    invoke(*self.args, "--handle", "Bob", "--token-usage", "1", "--task-time-ms", "2", *extra)
             self.assertEqual([c.args[0] for c in api.call_args_list], ["prepare-task", "prepare-task"])
         self.assertEqual(json.loads(path.read_bytes())["token"], "original")
 
@@ -440,7 +441,7 @@ class PathSubmissionCommands(unittest.TestCase):
             patch.object(archive_submit, "_resolve_handle", return_value="alice"),
             patch.object(archive_submit, "ensure_contributor_pass", return_value="pass"),
         ):
-            receipt = json.loads(invoke(*self.args))
+            receipt = json.loads(invoke(*self.args, "--token-usage", "1", "--task-time-ms", "2"))
         command = receipt["status_cmd"]
         self.assertIn("--problem erdos", command)
         self.assertIn("--kind prove", command)
