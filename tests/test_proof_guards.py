@@ -53,6 +53,22 @@ class ProofGuardTests(unittest.TestCase):
                 self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
                 self.assertEqual(files[ENTRY], raw)
 
+    def test_frozen_closure_still_checks_raw_body_lines(self):
+        gap = {**GAP, "statement": self.closure_stmt}
+        for kind in ("prove", "refute"):
+            text = catalogue.template_text(gap, kind).replace("  sorry", "  intro h")
+            for tail, diagnostic in (("-- import-graph", "import"), ("#T", "#")):
+                with self.subTest(kind=kind, tail=tail):
+                    raw = (text + tail + "\n").encode()
+                    files = {ENTRY: raw}
+                    with self.assertRaisesRegex(SystemExit, f"line 6: .*{diagnostic}"):
+                        lean_guard.local_check_proof(raw, gap, Path("."), kind=kind)
+                    with self.assertRaisesRegex(SystemExit, f"{ENTRY}:6: .*{diagnostic}"):
+                        archive_submit.validate_bundle(files, ENTRY, self.closure_stmt, kind=kind)
+                    errors = self.closure_preflight(files, self.closure_stmt, kind)
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertRegex(errors[0], f"{ENTRY}:6: .*{diagnostic}")
+
     def test_closure_exemption_requires_one_exact_entry_signature(self):
         stmt = self.closure_stmt
         text = f"theorem {MODULE} : ({stmt}) := by\n  intro h\n"
@@ -258,7 +274,10 @@ class ProofGuardTests(unittest.TestCase):
             file = root / ENTRY
             file.parent.mkdir(parents=True)
             args = ["goldbach_cli.py", "leck", "check", MODULE, "--project", str(root / "lean"), "--no-expect"]
-            for body, diagnostic in (("decide +native", "native"), ("let x := i%p", "surrounded by spaces")):
+            for body, diagnostic in (
+                ("decide +native", "native"), ("let x := i%p", "surrounded by spaces"),
+                ("#T", "#"), ("-- import-graph", "import"),
+            ):
                 file.write_text(f"theorem {MODULE} : True := by\n  {body}\n", encoding="utf-8")
                 with patch("sys.argv", args), self.assertRaisesRegex(SystemExit, f"Alternative.lean:2: .*{diagnostic}"):
                     entrypoint.main()
