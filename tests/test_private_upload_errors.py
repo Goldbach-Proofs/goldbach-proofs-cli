@@ -65,6 +65,53 @@ class PrivateUploadErrorTests(unittest.TestCase):
         self.assertNotIn("\x1b", result)
         self.assertLess(len(result), 2200)
 
+    def test_oversized_guard_response_reports_truncation_with_bounded_read(self):
+        details = [f"Example.lean: import Unknown.Mod{i:03d} is not allowed" for i in range(1600)]
+        payload = json.dumps({
+            "error": "static_guard_failed",
+            "message": "; ".join(details),
+            "details": details,
+        }).encode()
+        self.assertGreater(len(payload), 64 * 1024)
+        class CountingBytesIO(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.bytes_read = 0
+
+            def read(self, size=-1):
+                chunk = super().read(size)
+                self.bytes_read += len(chunk)
+                return chunk
+
+        stream = CountingBytesIO(payload)
+        error = urllib.error.HTTPError("https://example.invalid/upload", 422, "failed", {}, stream)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            lean_guard.urllib.request, "build_opener"
+        ) as build:
+            bundle = Path(tmp) / "submission.bundle.gz"
+            bundle.write_bytes(b"test")
+            build.return_value.open.side_effect = error
+            with self.assertRaises(SystemExit) as exc:
+                lean_guard.upload_private_bundle("https://example.invalid/upload", "test-ticket", bundle)
+        self.assertTrue(error.closed)
+        self.assertEqual(stream.bytes_read, 64 * 1024 + 1)
+        self.assertEqual(
+            str(exc.exception),
+            "Private bundle upload failed (422): HTTP 422 (error response exceeded 64 KiB and was truncated)",
+        )
+
+    def test_exact_limit_guard_response_is_still_parsed(self):
+        prefix = '{"error":"static_guard_failed","message":"Example.lean: bad import","pad":"'
+        suffix = '"}'
+        pad_len = 64 * 1024 - len(prefix) - len(suffix)
+        payload = (prefix + ("a" * pad_len) + suffix).encode()
+        self.assertEqual(len(payload), 64 * 1024)
+        result = self.failure(payload)
+        self.assertEqual(
+            result,
+            "Private bundle upload failed (422): static_guard_failed: Example.lean: bad import",
+        )
+
     def test_unchanged_fallbacks(self):
         base = "Private bundle upload failed"
         self.assertEqual(self.failure(b"not json"), f"{base} (422): HTTP 422")
