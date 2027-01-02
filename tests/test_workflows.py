@@ -111,6 +111,42 @@ class HeartbeatCommands(unittest.TestCase):
 
 
 class TaskCommands(unittest.TestCase):
+    def test_next_offset_resumes_after_filtered_rows_without_losing_prefetch(self):
+        def page(method, path, *, params):
+            start = params["offset"]
+            return {"total": len(rows), "tasks": rows[start:start + params["limit"]]}
+
+        with patch.object(v3_control, "build_client") as client:
+            client.return_value.request.side_effect = page
+            for ids, flags, pages in (
+                ("ABCDEFG", [], [("AC", 3), ("DE", 5), ("FG", None)]),
+                ("ABCDEFG", ["--exclude-challenges"], [("AC", 4), ("EF", 6), ("G", None)]),
+                ("ABCDDE", [], [("AC", 3), ("DE", None)]),
+                ("ABCX", [], [("AC", None)]),
+            ):
+                with self.subTest(ids=ids, flags=flags):
+                    rows = [{"id": key, "challenge_only": key == "D", "claims_closed": key in "BX"}
+                            for key in ids]
+                    offset = 0
+                    for expected, next_offset in pages:
+                        result = json.loads(invoke("tasks", "--desk", "erdos", "--limit", "2",
+                                                   "--offset", str(offset), *flags))
+                        self.assertEqual([row["id"] for row in result["tasks"]], list(expected))
+                        offset = result["next_offset"]
+                        self.assertEqual(offset, next_offset)
+                        self.assertEqual(result["has_more"], next_offset is not None)
+                        self.assertEqual(result["total"], len(rows))
+
+    def test_next_offset_without_total_only_continues_after_a_full_batch(self):
+        with patch.object(v3_control, "build_client") as client:
+            for ids, expected in (("AB", 5), ("A", None), ("", None)):
+                with self.subTest(ids=ids):
+                    client.return_value.request.return_value = {"tasks": [{"id": key} for key in ids]}
+                    result = catalogue.list_tasks("erdos", 2, offset=3)
+                    self.assertEqual(result["next_offset"], expected)
+                    self.assertEqual(result["has_more"], expected is not None)
+                    self.assertEqual(result["total"], 3 + len(ids))
+
     def test_mixed_default_and_legacy_flag(self):
         with patch.object(v3_control, "build_client") as client:
             req = client.return_value.request
